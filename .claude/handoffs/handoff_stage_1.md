@@ -132,3 +132,15 @@ delete the allow rather than carrying it forward.
 - No `README.md` was written — not in this stage's file list; PLAN.md's module map
   mentions it but Stage 1's instructions never listed it as a deliverable, so it was
   deliberately skipped rather than guessed at.
+
+## Orchestrator addendum (verified after Stage 1 acceptance)
+
+- `style::container::{scrim, ScrimKind, disc}` are all defined in
+  `crates/saola-theme/src/style/container.rs` at tag `saola-theme-v0.13.0`:
+  `pub enum ScrimKind` (line 382), `pub fn scrim(t: &Theme, kind: ScrimKind)`
+  (line 418), `pub fn disc(t: &Theme, s: Surface)` (line 445). The `disc`
+  uncertainty above is resolved — no recheck needed.
+- `Cargo.toml` declares tokio with `net, io-util, time, sync` only. PLAN.md's
+  module map also lists `rt`. Stage 2's `#[tokio::test]` needs `rt` and
+  `macros` — add them (dev-dependency or main features) when writing the first
+  test rather than relying on iced's feature unification.
