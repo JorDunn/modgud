@@ -1,0 +1,86 @@
+[package]
+name = "saola-greeter"
+version = "0.1.0-dev"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# `tag` and `version` must move together: `version` names the crate version
+# inside the tagged checkout, and cargo errors loudly if they disagree — see
+# saola-panel's Cargo.toml for the full history of why that's the point, not
+# a nuisance. Pinned to v0.13.0 (PLAN.md Architecture decision, "Theme"
+# row) so this crate reads the exact token set the greeter's design was
+# verified against: `avatar::{Avatar, resolve, initials_from, view}`,
+# `style::button::selection_tile`, `style::container::{scrim, ScrimKind,
+# disc}`, `style::text_input::{prompt, prompt_rejected}`,
+# `icon::{battery_icon, Icon::MarkHorns}`, and the `screen_title`,
+# `lock_clock`, `lock_date`, `avatar_lock`, `avatar_initials`, `field_lock`,
+# `lock_stack_gap`, `hit_target_touch` tokens (all confirmed present at the
+# `saola-theme-v0.13.0` tag — the sizing tokens live in the `saola-tokens`
+# crate, re-exported here as `saola_theme::tokens`).
+saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-theme-v0.13.0", version = "0.13.0" }
+# Same feature set as the lockscreen's/panel's `iced` line, for the same
+# reasons: `tokio` gives the app a runtime for the greetd IPC round-trips,
+# the D-Bus (zbus) calls, and the niri-ipc event stream, without spinning up
+# a second executor; `svg`/`image` cover the wallpaper and avatar raster
+# paths plus any icon assets; `advanced` is carried over for parity with the
+# siblings' widget-level access. Plain crates.io source, matching both
+# siblings' `Cargo.lock` (`iced 0.14.0`, `registry+…crates.io-index`) — no
+# git rev, no `[patch]`.
+iced = { version = "0.14", features = ["tokio", "svg", "image", "advanced"] }
+# greetd's own IPC protocol crate (PLAN.md Architecture: "Backend | greetd
+# IPC only"). `tokio-codec` gives the `tokio_util::codec` `Encoder`/`Decoder`
+# impls `src/greetd.rs`'s `UnixStream` framing needs; default features are
+# otherwise unused here (this crate is a greetd *client*, not the daemon).
+greetd_ipc = { version = "0.10", features = ["tokio-codec"] }
+# Async Unix-socket I/O for the greetd client (`src/greetd.rs`) and the
+# `fake-greetd` dev server (`src/bin/fake-greetd.rs`): `net` for
+# `UnixStream`/`UnixListener`, `io-util` for the codec's read/write halves,
+# `time` for the failure-delay ticks and 30 s idle timeout, `sync` for the
+# one-request-in-flight `Mutex` on the greetd socket. No `rt`/`rt-multi-thread`
+# feature is requested directly — iced's own `tokio` feature (above)
+# constructs the single runtime this crate's tokio code runs on; Cargo
+# unifies these feature flags onto that one runtime rather than building a
+# private copy.
+tokio = { version = "1", default-features = false, features = ["net", "io-util", "time", "sync"] }
+# D-Bus, for logind (`modules/power.rs`) and UPower (`modules/battery.rs`).
+# `default-features = false` drops zbus's default `async-io` runtime; the
+# `tokio` feature makes it spawn its internal tasks on the tokio runtime
+# iced's own `tokio` feature already provides — one runtime, never two, no
+# blocking API near the UI thread. No `libdbus`/system D-Bus library needed:
+# zbus talks the D-Bus wire protocol itself.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+# niri IPC (`modules/keyboard.rs`'s XKB layout name via `niri msg`, and any
+# future output/event needs). Pinned exactly, matching the panel's own pin
+# and reasoning: niri-ipc is *not* Rust-semver-stable across patch releases
+# (fields move), and 26.4.0 matches the installed compositor (`niri msg
+# --json version`). Default features only.
+niri-ipc = "=26.4.0"
+# The JSON-lines codec for niri's event socket, and for parsing greetd's
+# JSON wire responses alongside `greetd_ipc`'s own (de)serialization.
+serde_json = "1"
+# `/etc/saola/greeter.kdl` (`src/config.rs`) and `/var/lib/saola-greeter/
+# state.kdl` (`src/state_file.rs`). Same crate and pinned version as the
+# panel's/lockscreen's KDL parser: the reference Rust KDL implementation,
+# walked by hand rather than through a serde derive.
+kdl = "6.7.1"
+# Password buffers (`backend::Password`) are zeroized immediately after
+# `greetd.rs` writes them to the socket (PLAN.md's security invariants) —
+# this is the only crate in the tree that does that zeroing.
+zeroize = "1"
+# `modules/clock.rs` (lock_clock/lock_date tokens) and the state file's
+# `last-session-started-at` timestamp.
+chrono = "0.4"
+# Decodes the wallpaper (`src/wallpaper.rs`) and avatar fallbacks to RGBA8
+# ourselves, instead of handing iced a raw path — same reasoning as the
+# lockscreen's `wallpaper.rs`. Already in the tree transitively via iced's
+# own `image` feature, so a direct dependency costs nothing extra in the
+# binary.
+image = "0.25"
+# `getpwuid_r`/`getpwnam_r` (`modules/users.rs`'s `/etc/passwd` fallback path
+# — AccountsService is inactive in the verified environment) and the greeter
+# process's own uid/gid lookups. Already in the tree transitively (zbus,
+# tokio, greetd_ipc all pull it in); named directly for the same reason the
+# lockscreen takes it directly: there is no way to enumerate passwd entries
+# from `std` alone.
+libc = "0.2"

@@ -1,0 +1,13 @@
+# Example /etc/greetd/config.toml for saola-greeter.
+#
+# Copy to /etc/greetd/config.toml (root-owned; not installed by this repo —
+# see CLAUDE.md's sudo rule). Replaces tuigreet's
+# `command = "tuigreet --cmd niri-session"` line with a niri instance running
+# this crate's own greeter config.
+
+[terminal]
+vt = 1
+
+[default_session]
+command = "niri -c /etc/greetd/niri-greeter.kdl"
+user = "greeter"

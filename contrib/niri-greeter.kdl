@@ -1,0 +1,36 @@
+// niri config for the greetd session (PLAN.md's "Host" and "Idle" rows).
+//
+// greetd runs `niri -c /etc/greetd/niri-greeter.kdl` as the `greeter` user
+// (see contrib/greetd/config.toml.example). This file also doubles as the
+// throwaway config for nested-niri dev testing (see CLAUDE.md's
+// nested-niri rule) — the same spawn commands work against a fake greetd.
+
+spawn-at-startup "sh" "-c" "saola-greeter; niri msg action quit --skip-confirmation"
+
+// Idle timeout: power off the monitors after 5 minutes at the greeter with
+// no input. niri's own `power-off-monitors` action, not a screen locker —
+// there is nothing to lock at the greeter.
+spawn-at-startup "swayidle" "-w" "timeout" "300" "niri msg action power-off-monitors"
+
+layout {
+    background-color "#0C0A00"
+}
+
+window-rule {
+    match app-id="saola-greeter"
+    open-fullscreen true
+}
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+input {
+    keyboard {
+        xkb {
+            // Example: enable a layout-toggle chord. Left commented — v0.1
+            // ships no layout-switch UI (PLAN.md's "Auth UX" row).
+            // options "grp:alt_shift_toggle"
+        }
+    }
+}
