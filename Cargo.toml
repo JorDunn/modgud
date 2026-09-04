@@ -42,7 +42,12 @@ greetd_ipc = { version = "0.10", features = ["tokio-codec"] }
 # constructs the single runtime this crate's tokio code runs on; Cargo
 # unifies these feature flags onto that one runtime rather than building a
 # private copy.
-tokio = { version = "1", default-features = false, features = ["net", "io-util", "time", "sync"] }
+# `rt` and `macros` were added in Stage 2 for `#[tokio::test]`: the attribute
+# macro lives behind `macros`, and it builds a current-thread runtime, which
+# needs `rt`. They cost nothing at run time in the app itself — iced's own
+# `tokio` feature already pulls the same runtime in, and Cargo unifies these
+# flags onto that one runtime rather than building a private copy.
+tokio = { version = "1", default-features = false, features = ["net", "io-util", "time", "sync", "rt", "macros"] }
 # D-Bus, for logind (`modules/power.rs`) and UPower (`modules/battery.rs`).
 # `default-features = false` drops zbus's default `async-io` runtime; the
 # `tokio` feature makes it spawn its internal tasks on the tokio runtime
