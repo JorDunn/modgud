@@ -68,6 +68,17 @@
 //! column (`modules::clock`) plus the backend-error message when present,
 //! and the top-right battery cluster (`modules::battery`) with an empty
 //! `Space` reserved for Stage 6's power buttons.
+//!
+//! # Stage 4: user discovery, avatars, state file
+//!
+//! `boot()` now also reads `state_file::read` synchronously (one small file,
+//! not worth a `Task`) and kicks off `modules::users::discover` as a third
+//! parallel `Task`, following the same "one `Task`, one message, one field"
+//! shape `wallpaper`/`backend` already use. Neither `Greeter::users` nor
+//! `Greeter::state` has a reader yet — Stage 5's reveal machine is the tile
+//! view and the preselection logic, and Stage 7 wants `state` for the
+//! session-failed banner — so both fields carry narrow `#[allow(dead_code)]`
+//! attributes until then.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,6 +94,7 @@ use config::GreeterConfig;
 use greetd::GreetdBackend;
 use modules::battery::Battery;
 use modules::clock::Clock;
+use modules::users::Roster;
 
 mod backend;
 mod config;
@@ -170,6 +182,24 @@ struct Greeter {
     /// See this file's module doc comment for why that is not an exit
     /// path.
     backend: Option<Result<Arc<dyn Backend>, String>>,
+    /// The §7 tile roster. Starts empty (`Idle` needs no roster per this
+    /// stage's PLAN.md note) and is replaced wholesale when
+    /// `Message::UsersLoaded` delivers `modules::users::discover`'s result —
+    /// there is no partial-update path, the same "one Task, one message,
+    /// one field" shape `wallpaper`/`backend` already use. Nothing reads it
+    /// yet; Stage 5's tile view is the first consumer.
+    #[allow(dead_code)] // Stage 5: reveal machine renders tiles from this
+    users: Roster,
+    /// `state_file::read`'s result — `last-user`/`last-session`/
+    /// `last-session-started-at` from the previous boot, or every field
+    /// `None` on a fresh install (see `state_file.rs`'s resilience rules).
+    /// Read exactly once, here; nothing writes it back until Stage 7's
+    /// `Effect::RecordStart`. Nothing reads this field yet either — Stage
+    /// 5 wants `last_user` for tile preselection and Stage 7 wants
+    /// `last_session`/`last_session_started_at` for the session-failed
+    /// banner.
+    #[allow(dead_code)] // Stages 5/7: preselection and session-failed banner
+    state: state_file::State,
 }
 
 impl Greeter {
@@ -182,6 +212,12 @@ impl Greeter {
     /// detail for its own boot-time wallpaper decode).
     fn boot() -> (Self, Task<Message>) {
         let config = GreeterConfig::load();
+
+        // Read once, synchronously: this is one small file under
+        // `state_dir` (or none at all on a fresh install), not the kind of
+        // I/O worth a `Task` the way the wallpaper decode and the greetd
+        // connect are — see `state_file.rs`'s module doc comment.
+        let state = state_file::read(&config.state_dir);
 
         let wallpaper_task = Task::perform(
             wallpaper::load_task(config.wallpaper.clone(), config.state_dir.clone()),
@@ -198,6 +234,17 @@ impl Greeter {
             Message::BackendConnected(result.map(|backend| Arc::new(backend) as Arc<dyn Backend>))
         });
 
+        // `modules::users::discover` takes `&GreeterConfig` (see that
+        // function's doc comment) but this `Task`'s future must be
+        // `'static` — it outlives `boot`'s own stack frame — so a clone is
+        // moved into the async block and borrowed from inside it, rather
+        // than trying to borrow `config` itself across the `await`.
+        let users_config = config.clone();
+        let users_task = Task::perform(
+            async move { modules::users::discover(&users_config).await },
+            Message::UsersLoaded,
+        );
+
         let greeter = Greeter {
             theme: Theme::saola(),
             config,
@@ -206,9 +253,14 @@ impl Greeter {
             clock: Clock,
             battery: Battery::default(),
             backend: None,
+            users: Roster { users: Vec::new() },
+            state,
         };
 
-        (greeter, Task::batch([wallpaper_task, backend_task]))
+        (
+            greeter,
+            Task::batch([wallpaper_task, backend_task, users_task]),
+        )
     }
 
     /// Bridges `saola_tokens::Theme` into the `iced::Theme` the renderer
@@ -264,6 +316,16 @@ impl Greeter {
             // arm to show a connect failure instead of a silent screen.
             Message::BackendConnected(result) => {
                 self.backend = Some(result);
+                Task::none()
+            }
+
+            // `modules::users::discover`'s `Task` resolved. No partial
+            // update — the whole roster is replaced, same shape as
+            // `WallpaperLoaded`/`BackendConnected`. Nothing reads
+            // `self.users` yet (Stage 5's job); see that field's doc
+            // comment.
+            Message::UsersLoaded(roster) => {
+                self.users = roster;
                 Task::none()
             }
         }
@@ -391,6 +453,11 @@ enum Message {
     /// `async fn`, for `dyn`-compatibility), which is exactly why this
     /// enum's `Debug` is hand-written instead of derived.
     BackendConnected(Result<Arc<dyn Backend>, String>),
+    /// `modules::users::discover`'s `Task` resolved. `Roster`'s own `Debug`
+    /// is hand-written too (names only, no avatar pixel data) — see
+    /// `modules/users.rs`'s doc comment on why `Avatar` has no `Debug` at
+    /// all.
+    UsersLoaded(Roster),
 }
 
 impl std::fmt::Debug for Message {
@@ -406,6 +473,7 @@ impl std::fmt::Debug for Message {
             Message::WallpaperWarmed => f.write_str("WallpaperWarmed"),
             Message::BackendConnected(Ok(_)) => f.write_str("BackendConnected(Ok(..))"),
             Message::BackendConnected(Err(err)) => write!(f, "BackendConnected(Err({err:?}))"),
+            Message::UsersLoaded(roster) => write!(f, "UsersLoaded({roster:?})"),
         }
     }
 }
