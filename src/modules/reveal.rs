@@ -77,6 +77,34 @@
 //!    `create_session`; a `Prompting` field would answer a session that no
 //!    longer exists.
 //!
+//! # The power cluster ignores this machine's own state (Stage 6)
+//!
+//! §7's power cluster is drawn by [`Reveal::power_view`] *unconditionally*
+//! — `main.rs` calls it regardless of [`Reveal::is_awake`], the same as
+//! `modules::battery`'s readout, because shutting a machine down cannot
+//! require waking the login prompt first. [`Message::PowerFocused`] and
+//! [`Message::PowerChosen`] follow that: [`Reveal::update`] handles both as
+//! two guarded arms placed *before* the per-state blocks below, reachable
+//! from every [`State`] except `Exiting` — the one state where a new power
+//! action starting mid-handoff would be a genuine hazard, not just an
+//! unusual click. This is the one deliberate exception to "no catch-all
+//! across states" (Stage 5's handoff): the cross-product tests
+//! ([`tests::exit_is_produced_by_exactly_one_state_and_message`],
+//! [`tests::no_state_and_message_pair_panics`]) still walk every (state,
+//! message) pair for these variants via [`tests::every_message`], so the
+//! coverage the "no catch-all" rule exists to protect is intact — what
+//! changed is that nine near-identical per-state arms collapsed into one.
+//!
+//! Keyboard reach is narrower and unchanged from Stage 5's own choice:
+//! [`FocusTarget::Power`] only enters [`Reveal::layout`]'s Tab ring the way
+//! tiles do, and [`Reveal::move_focus`]/[`Reveal::activate_focus`] are only
+//! called while `Selecting` — so Tab-and-Enter reaches a power button only
+//! there, while a mouse click reaches [`Reveal::activate_power`] from
+//! anywhere. Both paths end up in the same method, so behaviour agrees
+//! regardless of how a button was reached; only *whether keyboard-only
+//! navigation can find it yet* differs. See this stage's handoff for the
+//! full argument and the scope this leaves for a later stage.
+//!
 //! # What this module deliberately does not do
 //!
 //! - **It does not seed the password from the key that woke it** (the
@@ -100,6 +128,7 @@ use saola_theme::{avatar, Surface, Theme};
 use crate::backend::{Password, Step};
 use crate::config::GreeterConfig;
 use crate::modules::focus::{self, FocusTarget};
+use crate::modules::power::{self, PowerAction};
 use crate::modules::users::{Roster, User};
 use crate::state_file::State as SavedState;
 
@@ -207,6 +236,26 @@ pub enum Message {
     /// `modules::focus`'s traversal is a Stage 5 deliverable and needs a
     /// message to reach the machine. See this stage's handoff.
     FocusMoved(focus::Move),
+    /// A power button took the mouse's hover (mirrors [`Message::TileFocused`]).
+    /// **Stage 6.** Reachable from every state but `Exiting` — see this
+    /// module's doc comment, "The power cluster ignores this machine's
+    /// own state".
+    PowerFocused(PowerAction),
+    /// A power button was clicked, or Enter landed on one while
+    /// `Selecting`. **Stage 6.** First arms the two-step confirm; a
+    /// second one on the same action within [`power::CONFIRM_WINDOW`]
+    /// executes it.
+    PowerChosen(PowerAction),
+    /// One [`TICK`] elapsed while a power confirm is armed — the window's
+    /// own countdown, independent of the idle timeout and the failure
+    /// delay. **Stage 6.**
+    PowerConfirmElapsed,
+    /// `modules::power::execute`'s `Task` resolved. `Err` is what reaches
+    /// the power cluster's own message line ([`Reveal::power_error`]);
+    /// `Ok` needs no acknowledgement — a successful `PowerOff`/`Reboot`
+    /// tears this process down from outside, and a successful `Suspend`
+    /// simply resumes into whatever was on screen. **Stage 6.**
+    PowerCompleted(Result<(), String>),
 }
 
 /// Hand-written rather than derived, so `Message::Changed` cannot print the
@@ -231,6 +280,10 @@ impl std::fmt::Debug for Message {
             Message::SessionChosen(index) => write!(f, "SessionChosen({index})"),
             Message::Step(step) => write!(f, "Step({step:?})"),
             Message::FocusMoved(movement) => write!(f, "FocusMoved({movement:?})"),
+            Message::PowerFocused(action) => write!(f, "PowerFocused({action:?})"),
+            Message::PowerChosen(action) => write!(f, "PowerChosen({action:?})"),
+            Message::PowerConfirmElapsed => f.write_str("PowerConfirmElapsed"),
+            Message::PowerCompleted(result) => write!(f, "PowerCompleted({result:?})"),
         }
     }
 }
@@ -264,6 +317,11 @@ pub enum Effect {
         cmd: Vec<String>,
         env: Vec<String>,
     },
+    /// Run `modules::power::execute(action)` for real. Produced by
+    /// [`Reveal::activate_power`]'s second click/Enter within the confirm
+    /// window; `main.rs` routes the result back as
+    /// [`Message::PowerCompleted`]. **Stage 6.**
+    Power(PowerAction),
     /// **THE exit edge.** greetd accepted `start_session`; the session
     /// starts as soon as this process exits. Produced in exactly one arm of
     /// [`Reveal::update`], consumed in exactly one arm of `main.rs`, which
@@ -285,6 +343,7 @@ impl std::fmt::Debug for Effect {
             Effect::Respond(None) => f.write_str("Respond(None)"),
             Effect::Cancel => f.write_str("Cancel"),
             Effect::Start { .. } => f.write_str("Start { .. }"),
+            Effect::Power(action) => write!(f, "Power({action:?})"),
             Effect::Exit => f.write_str("Exit"),
         }
     }
@@ -379,6 +438,20 @@ pub struct Reveal {
     /// which one was chosen.
     #[allow(dead_code)] // Stage 7: session pills read this
     selected_session: usize,
+    /// Which power action is armed for the two-step confirm, and since
+    /// when. `None` means nothing is armed. Independent of `state` — see
+    /// this module's doc comment, "The power cluster ignores this
+    /// machine's own state". **Stage 6.**
+    power_confirm: Option<power::Confirm>,
+    /// The power cluster's own message line: the D-Bus failure from the
+    /// last attempted action (PLAN.md: "a D-Bus error goes to the message
+    /// line"). Kept **separate** from [`Self::message`] rather than
+    /// literally reusing that field, because [`Self::power_view`] renders
+    /// regardless of [`Self::is_awake`] and [`Self::view`] (which owns
+    /// `message`) does not — see this module's doc comment and Stage 5's
+    /// handoff, which flags the identical trap for the caps-lock
+    /// indicator. **Stage 6.**
+    power_error: Option<String>,
 }
 
 impl Reveal {
@@ -413,6 +486,8 @@ impl Reveal {
             last_user: state.last_user.clone(),
             timeout: IDLE_TIMEOUT,
             selected_session: 0,
+            power_confirm: None,
+            power_error: None,
         }
     }
 
@@ -442,6 +517,26 @@ impl Reveal {
     /// `now` is injected rather than read — see this module's doc comment.
     pub fn update(&mut self, message: Message, now: Instant) -> Effect {
         match (self.state, message) {
+            // ---- The power cluster (Stage 6) --------------------------
+            //
+            // Reachable from every state but `Exiting` — see this module's
+            // doc comment, "The power cluster ignores this machine's own
+            // state", for why these four arms sit *before* the per-state
+            // blocks rather than being repeated inside each one, and why
+            // that is still covered by the cross-product tests below.
+            (state, Message::PowerFocused(action)) if state != State::Exiting => {
+                self.focus_power(action, now)
+            }
+            (state, Message::PowerChosen(action)) if state != State::Exiting => {
+                self.activate_power(action, now)
+            }
+            (state, Message::PowerConfirmElapsed) if state != State::Exiting => {
+                self.count_down_power_confirm(now)
+            }
+            (state, Message::PowerCompleted(result)) if state != State::Exiting => {
+                self.power_completed(result, now)
+            }
+
             // ---- Idle ------------------------------------------------
             //
             // §7 is "click or **any** key reveals", and `event_to_message`
@@ -649,8 +744,9 @@ impl Reveal {
                 }
                 self.start_conversation(username)
             }
-            // Stage 6 executes power actions; Stage 7 selects sessions.
-            FocusTarget::Power(_) | FocusTarget::Session(_) => Effect::None,
+            FocusTarget::Power(action) => self.activate_power(action, now),
+            // Stage 7 selects sessions.
+            FocusTarget::Session(_) => Effect::None,
         }
     }
 
@@ -865,6 +961,68 @@ impl Reveal {
         }
     }
 
+    // ---- The power cluster (Stage 6) --------------------------------------
+
+    /// A power button took the mouse's hover — mirrors [`Self::choose`]'s
+    /// `TileFocused` counterpart. Reachable from every state but
+    /// `Exiting` (see [`Self::update`]'s guarded arm).
+    fn focus_power(&mut self, action: PowerAction, now: Instant) -> Effect {
+        self.last_activity = now;
+        self.focus = FocusTarget::Power(action);
+        Effect::None
+    }
+
+    /// A power button was clicked, or Enter landed on one while
+    /// `Selecting` (via [`Self::activate_focus`]). The first activation
+    /// for a given action arms [`Self::power_confirm`]; a second one on
+    /// the *same* action inside [`power::CONFIRM_WINDOW`] produces
+    /// [`Effect::Power`] and disarms. A first activation while a
+    /// *different* action is armed simply re-arms for the new one — a
+    /// stray click elsewhere must not accidentally confirm the original
+    /// choice.
+    fn activate_power(&mut self, action: PowerAction, now: Instant) -> Effect {
+        self.last_activity = now;
+        self.focus = FocusTarget::Power(action);
+        // A fresh attempt supersedes whatever the last one reported.
+        self.power_error = None;
+
+        match self.power_confirm {
+            Some(confirm) if confirm.action == action && !confirm.is_expired(now) => {
+                self.power_confirm = None;
+                Effect::Power(action)
+            }
+            _ => {
+                self.power_confirm = Some(power::Confirm::arm(action, now));
+                Effect::None
+            }
+        }
+    }
+
+    /// One [`TICK`] of the confirm window. Disarms once
+    /// [`power::CONFIRM_WINDOW`] has run out with no second click — see
+    /// [`Self::subscription`] for the timer this answers.
+    fn count_down_power_confirm(&mut self, now: Instant) -> Effect {
+        if self
+            .power_confirm
+            .is_some_and(|confirm| confirm.is_expired(now))
+        {
+            self.power_confirm = None;
+        }
+        Effect::None
+    }
+
+    /// `modules::power::execute`'s result came back. Success needs no
+    /// acknowledgement (see [`Message::PowerCompleted`]'s doc comment);
+    /// failure populates [`Self::power_error`], the power cluster's own
+    /// message line.
+    fn power_completed(&mut self, result: Result<(), String>, now: Instant) -> Effect {
+        self.last_activity = now;
+        if let Err(copy) = result {
+            self.power_error = Some(copy);
+        }
+        Effect::None
+    }
+
     /// Back to rest, with every buffer cleared.
     fn return_to_idle(&mut self) {
         self.clear_secret();
@@ -954,10 +1112,17 @@ impl Reveal {
             tiles: self.tile_count(),
             not_listed: self.state == State::Selecting,
             field: self.username_field_open || self.prompt.is_some(),
-            // Stages 7 and 6 fill these in; the traversal already handles
-            // them (see `modules::focus`'s own tests).
+            // Stage 7 fills this in; the traversal already handles it (see
+            // `modules::focus`'s own tests).
             sessions: 0,
-            power: Vec::new(),
+            // Always present, matching `Self::power_view` being drawn
+            // regardless of `state` — this module's doc comment, "The
+            // power cluster ignores this machine's own state". Tab/arrow
+            // *reach* is still `Selecting`-only in this stage (only
+            // `Self::move_focus` consults this layout at all); a mouse
+            // click reaches every button unconditionally via
+            // `Self::activate_power`.
+            power: power::ALL.to_vec(),
         }
     }
 
@@ -1012,13 +1177,24 @@ impl Reveal {
     /// armed — an idle greeter still redraws only on the clock's minute
     /// tick.
     pub fn subscription(&self) -> Subscription<Message> {
-        if self.ticks() {
+        let state_timer = if self.ticks() {
             iced::time::every(TICK).map(|_instant| Message::Tick)
         } else if self.counts_down() {
             iced::time::every(TICK).map(|_instant| Message::FailureDelayElapsed)
         } else {
             Subscription::none()
-        }
+        };
+
+        // Independent of `state_timer` above — a power confirm can be
+        // armed in *any* state (see this module's doc comment), including
+        // `Idle`, where `state_timer` is otherwise `Subscription::none()`.
+        let confirm_timer = if self.power_confirm.is_some() {
+            iced::time::every(TICK).map(|_instant| Message::PowerConfirmElapsed)
+        } else {
+            Subscription::none()
+        };
+
+        Subscription::batch([state_timer, confirm_timer])
     }
 
     /// The predicate [`Self::subscription`] branches on, split out because
@@ -1094,6 +1270,50 @@ impl Reveal {
             );
         }
 
+        stack.into()
+    }
+
+    /// The top-right power cluster: three bare-icon buttons (shutdown,
+    /// reboot, suspend) plus their shared caption. **Rendered
+    /// unconditionally by `main.rs`**, regardless of [`Self::is_awake`] —
+    /// see this module's doc comment, "The power cluster ignores this
+    /// machine's own state". Each button's "one shared label" (style
+    /// guide §7) shows either its plain name (hovered/focused) or
+    /// [`PowerAction::confirm_copy`] (armed); a D-Bus failure from the
+    /// last attempt renders below the row instead.
+    pub fn power_view(&self, t: &Theme) -> Element<'_, Message> {
+        let mut cluster = row![].spacing(t.sizes.lock_stack_gap).align_y(Center);
+
+        for action in power::ALL {
+            let armed = self
+                .power_confirm
+                .is_some_and(|confirm| confirm.action == action);
+            let emphasized = armed || self.focus == FocusTarget::Power(action);
+            let caption = if armed {
+                action.confirm_copy()
+            } else {
+                action.label()
+            };
+
+            let item = power::cluster_item(
+                t,
+                action,
+                caption,
+                emphasized,
+                Some(Message::PowerChosen(action)),
+            );
+            cluster = cluster.push(mouse_area(item).on_enter(Message::PowerFocused(action)));
+        }
+
+        let mut stack = column![cluster].align_x(Center).spacing(t.sizes.gap_tight);
+        if let Some(error) = &self.power_error {
+            stack = stack.push(
+                text(error.as_str())
+                    .font(ui_font_regular(t))
+                    .size(t.typography.size.secondary)
+                    .color(t.palette.accent_light.into_iced()),
+            );
+        }
         stack.into()
     }
 
@@ -1428,7 +1648,13 @@ mod tests {
             for _ in 0..32 {
                 self.effects.push(format!("{effect:?}"));
                 let step = match effect {
-                    Effect::None | Effect::Focus(_) | Effect::Exit => return,
+                    // `Effect::Power` never produces a `Step` — greetd has
+                    // no part in it. A real run would separately call
+                    // `modules::power::execute` and feed `PowerCompleted`
+                    // back through `send` again; the power-cluster tests
+                    // below do exactly that by hand rather than teaching
+                    // this harness about a second, unrelated backend.
+                    Effect::None | Effect::Focus(_) | Effect::Exit | Effect::Power(_) => return,
                     Effect::CreateSession(username) => self.backend.create_session(username).await,
                     Effect::Respond(response) => self.backend.respond(response).await,
                     Effect::Cancel => self.backend.cancel_session().await,
@@ -1986,6 +2212,195 @@ mod tests {
         assert!(!harness.reveal.is_awake());
     }
 
+    // ---- The power cluster (Stage 6) --------------------------------------
+
+    #[tokio::test]
+    async fn a_first_click_arms_the_confirm_without_executing() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+
+        let effect = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::PowerOff), harness.now);
+
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(
+            harness.reveal.power_confirm.map(|c| c.action),
+            Some(PowerAction::PowerOff)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_click_on_the_same_action_within_the_window_executes() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+
+        let _ = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Reboot), harness.now);
+        let effect = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Reboot), harness.now);
+
+        assert!(matches!(effect, Effect::Power(PowerAction::Reboot)));
+        assert!(harness.reveal.power_confirm.is_none(), "should disarm");
+    }
+
+    #[tokio::test]
+    async fn a_second_click_after_the_window_re_arms_instead_of_executing() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+
+        let _ = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Suspend), harness.now);
+        harness.advance(power::CONFIRM_WINDOW);
+        let effect = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Suspend), harness.now);
+
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(
+            harness.reveal.power_confirm.map(|c| c.action),
+            Some(PowerAction::Suspend),
+            "an expired confirm should re-arm, not silently vanish"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_different_action_re_arms_for_that_one() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+
+        let _ = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::PowerOff), harness.now);
+        let effect = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Reboot), harness.now);
+
+        assert!(
+            matches!(effect, Effect::None),
+            "a stray click on Reboot must not confirm the original PowerOff"
+        );
+        assert_eq!(
+            harness.reveal.power_confirm.map(|c| c.action),
+            Some(PowerAction::Reboot)
+        );
+    }
+
+    #[tokio::test]
+    async fn power_confirm_elapsed_disarms_only_once_the_window_has_passed() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        let _ = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::PowerOff), harness.now);
+
+        harness.advance(power::CONFIRM_WINDOW - Duration::from_millis(1));
+        let _ = harness
+            .reveal
+            .update(Message::PowerConfirmElapsed, harness.now);
+        assert!(
+            harness.reveal.power_confirm.is_some(),
+            "one tick early must still be armed"
+        );
+
+        harness.advance(Duration::from_millis(1));
+        let _ = harness
+            .reveal
+            .update(Message::PowerConfirmElapsed, harness.now);
+        assert!(harness.reveal.power_confirm.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_dbus_failure_sets_the_clusters_own_message_line() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+
+        let effect = harness.reveal.update(
+            Message::PowerCompleted(Err("logind said no".to_string())),
+            harness.now,
+        );
+
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(
+            harness.reveal.power_error.as_deref(),
+            Some("logind said no")
+        );
+    }
+
+    #[tokio::test]
+    async fn success_clears_nothing_and_sets_no_message() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.reveal.power_error = Some("stale".to_string());
+
+        let effect = harness
+            .reveal
+            .update(Message::PowerCompleted(Ok(())), harness.now);
+
+        assert!(matches!(effect, Effect::None));
+        // `Ok` genuinely does nothing to `power_error` — only a fresh
+        // `activate_power` call clears a stale message (see that method).
+        assert_eq!(harness.reveal.power_error.as_deref(), Some("stale"));
+    }
+
+    #[tokio::test]
+    async fn a_fresh_activation_clears_a_stale_error() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.reveal.power_error = Some("stale".to_string());
+
+        let _ = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Suspend), harness.now);
+
+        assert_eq!(harness.reveal.power_error, None);
+    }
+
+    /// The whole point of Stage 6's design ("The power cluster ignores
+    /// this machine's own state"): a click reaches [`Effect::Power`] from
+    /// states that have nothing to do with the login flow at all —
+    /// `Idle` included, and mid-conversation states like `Prompting` and
+    /// `Authenticating`.
+    #[tokio::test]
+    async fn power_clicks_work_from_every_state_except_exiting() {
+        for state in every_state() {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            drive_to(&mut harness, state).await;
+
+            let _ = harness
+                .reveal
+                .update(Message::PowerChosen(PowerAction::PowerOff), harness.now);
+            let effect = harness
+                .reveal
+                .update(Message::PowerChosen(PowerAction::PowerOff), harness.now);
+
+            if state == State::Exiting {
+                assert!(
+                    !matches!(effect, Effect::Power(_)),
+                    "Exiting must never start a new power action"
+                );
+            } else {
+                assert!(
+                    matches!(effect, Effect::Power(PowerAction::PowerOff)),
+                    "{state:?} did not let a power click through"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_power_click_does_not_disturb_the_login_state_underneath_it() {
+        // Clicking a power button while a password prompt is up must not
+        // cancel the greetd conversation or touch the field — only a
+        // *second confirming* click executes anything, and even then
+        // nothing about the login flow itself changes.
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.choose_first_user().await;
+        assert_eq!(harness.reveal.state, State::Prompting);
+
+        let _ = harness
+            .reveal
+            .update(Message::PowerChosen(PowerAction::Suspend), harness.now);
+
+        assert_eq!(harness.reveal.state, State::Prompting);
+        assert_eq!(harness.calls().len(), 1, "no extra greetd call was made");
+    }
+
     // ---- The exit-edge invariant -----------------------------------------
 
     /// **The exit-code invariant, as an executable assertion** (mirrors
@@ -2085,6 +2500,14 @@ mod tests {
             (
                 "Step(Unavailable)",
                 Message::Step(Step::Unavailable("u".to_string())),
+            ),
+            ("PowerFocused", Message::PowerFocused(PowerAction::PowerOff)),
+            ("PowerChosen", Message::PowerChosen(PowerAction::PowerOff)),
+            ("PowerConfirmElapsed", Message::PowerConfirmElapsed),
+            ("PowerCompleted(Ok)", Message::PowerCompleted(Ok(()))),
+            (
+                "PowerCompleted(Err)",
+                Message::PowerCompleted(Err("d-bus said no".to_string())),
             ),
         ]
     }
@@ -2248,6 +2671,15 @@ mod tests {
         assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(1));
         harness.send(Message::FocusMoved(focus::Move::Next)).await;
         assert_eq!(harness.reveal.focus, focus::FocusTarget::NotListed);
+
+        // Stage 6: the power cluster is now part of the same ring — see
+        // `Reveal::layout`'s doc comment — so Tab continues into it before
+        // wrapping back to the first tile, rather than wrapping straight
+        // from "Not listed?".
+        for action in power::ALL {
+            harness.send(Message::FocusMoved(focus::Move::Next)).await;
+            assert_eq!(harness.reveal.focus, focus::FocusTarget::Power(action));
+        }
         harness.send(Message::FocusMoved(focus::Move::Next)).await;
         assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(0));
     }

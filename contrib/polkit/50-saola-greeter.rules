@@ -1,0 +1,34 @@
+// Authorizes the `greeter` user to power off, reboot, and suspend the
+// machine without an interactive polkit prompt — the greeter has no
+// desktop session for such a prompt to appear in, so `modules::power::
+// execute` (saola-greeter) always calls logind with `interactive = false`;
+// without this rule those calls are refused outright.
+//
+// The `-multiple-sessions` variants cover the case where another session
+// (a stuck one, a leftover from a crashed login) is still logged in when
+// the greeter's own power buttons are used — logind asks the "multiple
+// sessions" question separately from the plain one.
+//
+// NEVER installed by any agent working in this repository (CLAUDE.md's
+// sudo rule). Jordan installs it by hand:
+//
+//   sudo install -Dm644 contrib/polkit/50-saola-greeter.rules \
+//     /etc/polkit-1/rules.d/50-saola-greeter.rules
+//
+// Nested-niri dev/test runs exercise `modules::power::execute` as Jordan,
+// not `greeter`, so this rule's real behaviour is unverified until the
+// real-greetd smoke test (PLAN.md's Stage 10) runs as the `greeter` user.
+polkit.addRule(function (action, subject) {
+    var actions = [
+        "org.freedesktop.login1.power-off",
+        "org.freedesktop.login1.power-off-multiple-sessions",
+        "org.freedesktop.login1.reboot",
+        "org.freedesktop.login1.reboot-multiple-sessions",
+        "org.freedesktop.login1.suspend",
+        "org.freedesktop.login1.suspend-multiple-sessions",
+    ];
+
+    if (subject.user == "greeter" && actions.indexOf(action.id) !== -1) {
+        return polkit.Result.YES;
+    }
+});

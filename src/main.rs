@@ -99,6 +99,34 @@
 //! made with no connected backend answers with the same
 //! `Step::Unavailable(greetd::NOT_CONNECTED)` a dead socket would produce,
 //! rather than silently doing nothing.
+//!
+//! # Stage 6: power controls, caps-lock and layout indicators
+//!
+//! `Greeter` gains `keyboard: modules::keyboard::Keyboard` and the top-right
+//! cluster's empty `Space` (Stage 3's placeholder) is filled by
+//! `Reveal::power_view`. Both new pieces share one property that sets them
+//! apart from everything Stages 3–5 added: **they render regardless of
+//! `Reveal::is_awake`**, in `Greeter::view`, right alongside `self.reveal
+//! .view(..)`'s awake-gated call rather than inside it — see `modules::
+//! reveal`'s doc comment ("The power cluster ignores this machine's own
+//! state") and `modules::keyboard::Keyboard::view`'s doc comment for why.
+//!
+//! `Effect::Power` is the one new arm in [`Greeter::apply`], and the one
+//! `reveal::Effect` variant that does **not** go through
+//! [`Greeter::converse`] — it has nothing to do with greetd, and
+//! `modules::power::execute` already carries its own `Result` rather than
+//! needing the "no backend connected" fallback `converse` exists for.
+//!
+//! The caps-lock heuristic reads a **second**, independent
+//! `iced::event::listen_with` call in `Greeter::subscription`, mapped to
+//! `Message::Keyboard` — not a widened `reveal::Message`. `modules::
+//! reveal::event_to_message` (the listener `input` already subscribes)
+//! deliberately drops every key's content (Stage 5's
+//! `the_wake_message_carries_no_key_content` test), so a second listener
+//! was the only way to get the actual key without weakening that
+//! guarantee. See `modules::keyboard`'s doc comment for the redaction that
+//! follows from reading every keystroke, including the ones typed into
+//! the password field.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -114,6 +142,7 @@ use config::GreeterConfig;
 use greetd::GreetdBackend;
 use modules::battery::Battery;
 use modules::clock::Clock;
+use modules::keyboard::Keyboard;
 use modules::reveal::{Effect, Reveal};
 use modules::users::Roster;
 
@@ -209,6 +238,11 @@ struct Greeter {
     /// Instant) -> Effect`), so everything a transition needs has to be
     /// reachable from `self`.
     reveal: Reveal,
+    /// The caps-lock guess and the XKB layout name (Stage 6). See
+    /// `modules::keyboard`'s doc comment for why this reads every keypress
+    /// through its **own** listener (below, in [`Greeter::subscription`])
+    /// rather than widening `reveal::Message`.
+    keyboard: Keyboard,
 }
 
 impl Greeter {
@@ -265,6 +299,14 @@ impl Greeter {
             .map_or(0, |since| since.as_secs());
         let reveal = Reveal::new(&config, &state, Instant::now(), now_unix);
 
+        // The keyboard-layout snapshot, same "one-shot Task, one message"
+        // shape as `users_task` above — see `modules::keyboard::
+        // fetch_layouts`'s doc comment for why this is a separate call
+        // from the event stream `Greeter::subscription` also runs.
+        let layouts_task = Task::perform(modules::keyboard::fetch_layouts(), |layouts| {
+            Message::Keyboard(modules::keyboard::Message::LayoutsLoaded(layouts))
+        });
+
         let greeter = Greeter {
             theme: Theme::saola(),
             config,
@@ -274,11 +316,12 @@ impl Greeter {
             battery: Battery::default(),
             backend: None,
             reveal,
+            keyboard: Keyboard::default(),
         };
 
         (
             greeter,
-            Task::batch([wallpaper_task, backend_task, users_task]),
+            Task::batch([wallpaper_task, backend_task, users_task, layouts_task]),
         )
     }
 
@@ -346,6 +389,16 @@ impl Greeter {
                 Task::none()
             }
 
+            // The caps-lock heuristic and the layout name. `Keyboard::
+            // update` is synchronous and has nothing of its own to hand
+            // back — see `modules::keyboard`'s doc comment for why this
+            // message type exists separately from `reveal::Message` at
+            // all.
+            Message::Keyboard(message) => {
+                self.keyboard.update(message);
+                Task::none()
+            }
+
             // The reveal flow. Every decision happens inside
             // `modules::reveal`; this arm only turns the `Effect` it
             // returns into the corresponding `iced::Task`.
@@ -396,6 +449,16 @@ impl Greeter {
                 let _ = username;
                 self.converse(move |backend| backend.start_session(cmd, env))
             }
+
+            // Stage 6: the two-step confirm's second click/Enter. Never
+            // routed through `Greeter::converse` — this has nothing to do
+            // with greetd, and a "no backend" fallback would be the wrong
+            // answer for a D-Bus call that has its own, unrelated error
+            // path (`modules::power::execute` already returns `Err` for
+            // every failure it can see, no `Option` fallback needed).
+            Effect::Power(action) => Task::perform(modules::power::execute(action), |result| {
+                Message::Reveal(modules::reveal::Message::PowerCompleted(result))
+            }),
 
             // ==================================================
             //  THE exit edge, and the whole of this crate's
@@ -459,6 +522,13 @@ impl Greeter {
             content = content.push(self.reveal.view(&self.theme).map(Message::Reveal));
         }
 
+        // The caps-lock / layout indicator. **Always** appended, even at
+        // rest — see `modules::keyboard::Keyboard::view`'s doc comment for
+        // why (it renders an empty `Space` when there is nothing to show,
+        // the same "quiet until proven otherwise" convention `modules::
+        // battery` uses, so this line costs nothing when idle).
+        content = content.push(self.keyboard.view(&self.theme).map(Message::Keyboard));
+
         // A connect failure that the reveal machine has not turned into a
         // message of its own yet (it only learns about the socket when it
         // first tries to use it), surfaced so `$GREETD_SOCK` being unset
@@ -503,13 +573,13 @@ impl Greeter {
         );
         layers = layers.push(centred);
 
-        // The top-right battery + power cluster. `Space::new()` is the
-        // empty slot Stage 6's power buttons fill; an empty `row` entry
-        // costs nothing to render and keeps the cluster's shape stable
-        // once those buttons land.
+        // The top-right battery + power cluster. `Reveal::power_view`
+        // draws unconditionally (Stage 6) — see that method's doc comment
+        // for why the power buttons cannot wait for `is_awake()` the way
+        // the rest of `self.reveal.view` does.
         let cluster = row![
             self.battery.view(&self.theme).map(Message::Battery),
-            Space::new(),
+            self.reveal.power_view(&self.theme).map(Message::Reveal),
         ]
         .align_y(Center)
         .spacing(self.theme.sizes.lock_stack_gap);
@@ -541,6 +611,12 @@ impl Greeter {
     ///    *captures* Escape without publishing a message of its own, so a
     ///    listener that skipped captured events would never see the Escape
     ///    that dismisses the prompt.
+    /// 6. The keyboard-layout event stream (Stage 6).
+    /// 7. A **second**, independent key listener for the caps-lock
+    ///    heuristic (Stage 6) — see `modules::keyboard`'s doc comment for
+    ///    why this is not folded into #5's listener: #5 deliberately
+    ///    drops every key's content before it reaches `reveal::Message`,
+    ///    and the caps heuristic needs exactly the content #5 throws away.
     fn subscription(&self) -> iced::Subscription<Message> {
         let warmup = if self.wallpaper_warmup > 0 {
             iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperWarmed)
@@ -550,12 +626,24 @@ impl Greeter {
         let input = iced::event::listen_with(|event, _status, _window| {
             modules::reveal::event_to_message(&event)
         });
+        let caps_input = iced::event::listen_with(|event, _status, _window| {
+            if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key, modifiers, ..
+            }) = event
+            {
+                Some(modules::keyboard::Message::KeyEvent { key, modifiers })
+            } else {
+                None
+            }
+        });
         iced::Subscription::batch([
             self.clock.subscription().map(Message::Clock),
             self.battery.subscription().map(Message::Battery),
             warmup,
             self.reveal.subscription().map(Message::Reveal),
             input.map(Message::Reveal),
+            self.keyboard.subscription().map(Message::Keyboard),
+            caps_input.map(Message::Keyboard),
         ])
     }
 }
@@ -598,6 +686,12 @@ enum Message {
     /// impl below delegates to that enum's own redacting one rather than
     /// deriving anything.
     Reveal(modules::reveal::Message),
+    /// The keyboard module's own message (`modules::keyboard::Message`).
+    /// **This can also carry a raw key** (`Message::KeyEvent`, including
+    /// every character typed into the password field) — see that module's
+    /// doc comment. Its own `Debug` is hand-written and redacting, same
+    /// two-layer belt-and-braces as `Reveal` above.
+    Keyboard(modules::keyboard::Message),
 }
 
 impl std::fmt::Debug for Message {
@@ -618,6 +712,7 @@ impl std::fmt::Debug for Message {
             // `Debug` — see that impl. Two layers, so neither one alone is
             // load-bearing for keeping a password out of the journal.
             Message::Reveal(message) => write!(f, "Reveal({message:?})"),
+            Message::Keyboard(message) => write!(f, "Keyboard({message:?})"),
         }
     }
 }

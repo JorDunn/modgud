@@ -42,22 +42,12 @@
 //! conventional order. Up from the tile row therefore stays on the tile row
 //! rather than jumping to the power buttons.
 
-/// The three logind actions §7's power cluster offers.
-///
-/// **Stage 6 owns this type** (PLAN.md's module map puts it in
-/// `modules/power.rs`, which does not exist yet). It lives here because
-/// [`FocusTarget::Power`] is part of *this* stage's binding contract and
-/// cannot name a type from a module that has not been written. Stage 6
-/// should move it to `modules::power` and re-export or import it here —
-/// nothing in this file depends on where it lives, and no power action is
-/// executed anywhere in this stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // Stage 6: modules::power is what constructs these
-pub enum PowerAction {
-    PowerOff,
-    Reboot,
-    Suspend,
-}
+// The three logind actions §7's power cluster offers. **Owned by
+// `modules::power`** (Stage 6): Stage 5 defined this type here because
+// `FocusTarget::Power` needed it before `modules::power` existed; Stage 6
+// moved the definition and left this import — nothing in this file depends
+// on where the type lives.
+use crate::modules::power::PowerAction;
 
 /// One thing the keyboard can be on.
 ///
