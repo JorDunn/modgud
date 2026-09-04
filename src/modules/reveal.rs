@@ -1,0 +1,2425 @@
+//! The reveal flow and the greetd conversation it drives. **This is the
+//! security core** (PLAN.md's Architecture, "Reveal state machine
+//! (binding)").
+//!
+//! ```text
+//! Idle ──any key/click──▶ Selecting ──Enter/click tile──▶ Creating
+//! Creating ──Step::Prompt──▶ Prompting ──Enter──▶ Authenticating
+//! Authenticating ──Step::Prompt──▶ Prompting              (expired chain, 2FA)
+//! Authenticating ──Step::Info/Error──▶ (auto-ack, stays)  Authenticating
+//! Authenticating ──Step::Failed──▶ Delaying ──delay elapsed──▶ Creating
+//! {Creating,Authenticating} ──Step::Success──▶ Starting ──Step::Success──▶ Exiting
+//! {Creating,Prompting,Authenticating,Delaying} ──Escape/30 s idle──▶ Cancelling
+//! Cancelling ──any Step──▶ Idle
+//! ```
+//!
+//! # The exit-code invariant, and how this module makes it checkable
+//!
+//! `CLAUDE.md` states it bluntly: **`exit(0)` happens in exactly one place,
+//! the `Starting` state after `Step::Success`.** As in saola-lockscreen's
+//! `modules::reveal` (this module's port source), the way that claim is
+//! kept true through refactors is that this module never constructs an
+//! `iced::Task` and cannot reach `iced::exit()` at all. [`Reveal::update`]
+//! returns a plain [`Effect`], and `main.rs` translates exactly one of its
+//! variants — [`Effect::Exit`] — into `iced::exit()`.
+//!
+//! Three things follow, and Stage 9's audit needs all three:
+//!
+//! 1. `grep -n 'Effect::Exit' src/` enumerates the crate's whole exit
+//!    surface: the enum declaration, the one arm that produces it, and the
+//!    one arm in `main.rs` that consumes it.
+//! 2. The producing arm is reachable only from `(State::Starting,
+//!    Message::Step(Step::Success))` — and greetd only answers `success` to
+//!    a `start_session` it actually accepted.
+//! 3. Because `Effect` is an ordinary value, the claim is *testable*:
+//!    [`tests::exit_is_produced_by_exactly_one_state_and_message`] walks the
+//!    whole cross product of states × messages and asserts `Effect::Exit`
+//!    appears exactly once in it.
+//!
+//! # Time is injected, never read
+//!
+//! [`Reveal::update`] takes `now: Instant` rather than calling
+//! `Instant::now()`, for the same reason `modules::clock`'s formatters take
+//! a `DateTime`: the 30 s idle timeout and the failure delay are otherwise
+//! only testable by sleeping. `main.rs` passes the real clock; the tests
+//! below pass `t0 + 30s` and get a deterministic answer in microseconds.
+//!
+//! # Password lifetime
+//!
+//! The buffer is a [`Password`] (a zeroizing `String` with a redacting
+//! `Debug`). It is *moved* out of this struct into [`Effect::Respond`] on
+//! submit, so while a response is in flight the machine holds no secret at
+//! all ([`tests::the_password_buffer_is_empty_after_respond`]). Every path
+//! back to `Idle`, every failure, and every new prompt replaces the buffer
+//! with a fresh empty one, which drops — and therefore zeroes — the old
+//! contents.
+//!
+//! # Where this module refines the binding diagram, and why
+//!
+//! Three deliberate refinements, all recorded in this stage's handoff:
+//!
+//! 1. **`Step::Info`/`Step::Error` in `Authenticating` stay in
+//!    `Authenticating`** rather than returning to `Prompting`. The diagram's
+//!    intent — show the message, auto-ack with `Respond(None)` — is
+//!    preserved; what changes is that the field stays disabled while that
+//!    ack is in flight. Returning to `Prompting` would let the user submit a
+//!    second response against a conversation that already has one
+//!    outstanding, which on a login surface is the wrong risk to take for a
+//!    cosmetic gain.
+//! 2. **`Creating` also handles `Info`/`Error`/`Success`.** greetd answers
+//!    `create_session` with an info message in the fingerprint case (and
+//!    with `success` when no authentication is needed at all), so a
+//!    `Creating` state that only understood `Prompt` would strand those
+//!    conversations.
+//! 3. **A failed `start_session` returns to `Selecting`, not
+//!    `Prompting`.** The diagram's own parenthetical says "session must be
+//!    re-created", and `Selecting` is the only state that leads to a fresh
+//!    `create_session`; a `Prompting` field would answer a session that no
+//!    longer exists.
+//!
+//! # What this module deliberately does not do
+//!
+//! - **It does not seed the password from the key that woke it** (the
+//!   lockscreen's reasoning, verbatim: the copy would live outside
+//!   [`Password`]'s zeroizing discipline, and "any key wakes" includes keys
+//!   with no text at all).
+//! - **It never cancels an in-flight `respond` future.** Escape moves the
+//!   machine to `Cancelling` and `main.rs` sends `cancel_session`; the
+//!   original response is left to finish and its `Step` is dropped here.
+//!   Stage 2's handoff explains why: a dropped `respond` future frees its
+//!   `String` copy of the password unzeroed.
+
+use std::time::{Duration, Instant};
+
+use iced::widget::{button, column, mouse_area, row, text, text_input};
+use iced::{Center, Element, Length, Subscription};
+use saola_theme::convert::{ui_font, ui_font_regular, ColorExt};
+use saola_theme::style;
+use saola_theme::{avatar, Surface, Theme};
+
+use crate::backend::{Password, Step};
+use crate::config::GreeterConfig;
+use crate::modules::focus::{self, FocusTarget};
+use crate::modules::users::{Roster, User};
+use crate::state_file::State as SavedState;
+
+/// How long the revealed surface stays up with no input before folding back
+/// to the at-rest clock (Architecture: "Escape and 30 s idle return to
+/// rest").
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often the idle check and the failure countdown tick. One second is
+/// fine granularity for a 30 s timeout, and it is what redraws the
+/// "Try again in N s." copy.
+const TICK: Duration = Duration::from_secs(1);
+
+/// How long the field keeps its rejected (accent-light ring) styling after
+/// a failure — PLAN.md's Stage 5 bullet 3, "rejected style for 1.2 s after
+/// `Failed`".
+const REJECTED_FOR: Duration = Duration::from_millis(1_200);
+
+/// The failure-delay multiplier's ceiling: `failure_delay × min(failures,
+/// 5)` (Architecture's "capped at 5").
+const MAX_FAILURE_MULTIPLIER: u32 = 5;
+
+/// How recently the previous session must have started for the greeter to
+/// read its own presence as "that session died" (Architecture's handoff
+/// row: "If the previous start was < 60 s ago show 'Session ended
+/// unexpectedly'").
+const SESSION_FAILED_WINDOW_SECS: u64 = 60;
+
+/// The banner copy for that case.
+const SESSION_FAILED_COPY: &str = "The last session ended unexpectedly.";
+
+/// What the surface says between `start_session` and process exit. Stage 7
+/// replaces this line with §7's 44 px "Starting niri…" screen title.
+const STARTING_COPY: &str = "Starting session…";
+
+/// Shown when `session_command` is configured to nothing at all — greetd
+/// would refuse an empty command, and a silent refusal on a login surface
+/// is worse than a sentence.
+const NO_SESSION_COMMAND: &str = "No session command is configured.";
+
+/// The widget id of the answer field, so `main.rs` can focus it. A fixed
+/// string rather than `Id::unique()` for the same reason the lockscreen
+/// uses one: the id has to be nameable from outside `view`.
+pub fn password_input_id() -> iced::advanced::widget::Id {
+    iced::advanced::widget::Id::new("saola-greeter-password")
+}
+
+/// The widget id of the "Not listed?" username field. Separate from
+/// [`password_input_id`] because both can exist across one another's
+/// lifetimes in the same session (type a username, get a password prompt,
+/// fail, come back), and iced's focus operation matches on the id.
+pub fn username_input_id() -> iced::advanced::widget::Id {
+    iced::advanced::widget::Id::new("saola-greeter-username")
+}
+
+// ---------------------------------------------------------------------------
+// Messages and effects
+// ---------------------------------------------------------------------------
+
+/// Which tile was activated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// User tile `n` in the roster.
+    User(usize),
+    /// The "Not listed?" tile, which opens the username field.
+    NotListed,
+}
+
+/// The reveal flow's own message type, nested into `main.rs`'s outer
+/// `Message` as `Message::Reveal`.
+#[derive(Clone)]
+pub enum Message {
+    /// Any click, tap or keypress. Wakes the surface from `Idle`;
+    /// elsewhere it is an activity signal that pushes the idle timeout
+    /// back. **Carries no key content** — see
+    /// [`tests::the_wake_message_carries_no_key_content`].
+    Woke,
+    /// Escape.
+    Dismissed,
+    /// One [`TICK`] elapsed while awake — the idle-timeout check.
+    Tick,
+    /// One [`TICK`] elapsed while `Delaying` — the failure countdown, and
+    /// the edge that re-creates the session when it runs out.
+    FailureDelayElapsed,
+    /// The pointer or the keyboard put the focus ring on user tile `n`.
+    TileFocused(usize),
+    /// A tile was activated (clicked, or Enter on the focused one).
+    TileChosen(Choice),
+    /// The "Not listed?" username field's contents changed. Not a secret —
+    /// it is echoed on screen.
+    UsernameChanged(String),
+    /// The answer field's contents changed.
+    Changed(Password),
+    /// Enter — in the answer field, the username field, or on a focused
+    /// tile.
+    Submitted,
+    /// Session pill `n` was chosen. **Stage 7 draws the pills**, so
+    /// nothing constructs this yet; the machine already stores the choice.
+    #[allow(dead_code)] // Stage 7: the session pills send this
+    SessionChosen(usize),
+    /// One reply from greetd, routed back by `main.rs` from whichever
+    /// `Backend` call the last effect started.
+    Step(Step),
+    /// Tab / Shift-Tab / an arrow key. **Not in PLAN.md's message list**:
+    /// `modules::focus`'s traversal is a Stage 5 deliverable and needs a
+    /// message to reach the machine. See this stage's handoff.
+    FocusMoved(focus::Move),
+}
+
+/// Hand-written rather than derived, so `Message::Changed` cannot print the
+/// password. `main.rs`'s top-level `Message` formats this one, and iced's
+/// own tracing formats that — a derive here would put the user's password
+/// into the journal one keystroke at a time.
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Message::Woke => f.write_str("Woke"),
+            Message::Dismissed => f.write_str("Dismissed"),
+            Message::Tick => f.write_str("Tick"),
+            Message::FailureDelayElapsed => f.write_str("FailureDelayElapsed"),
+            Message::TileFocused(index) => write!(f, "TileFocused({index})"),
+            Message::TileChosen(choice) => write!(f, "TileChosen({choice:?})"),
+            // The username is not a secret, but it is user input, and a
+            // login surface should not put user input in the journal by
+            // accident. Only its presence is printed.
+            Message::UsernameChanged(_) => f.write_str("UsernameChanged(..)"),
+            Message::Changed(_) => f.write_str("Changed(<redacted>)"),
+            Message::Submitted => f.write_str("Submitted"),
+            Message::SessionChosen(index) => write!(f, "SessionChosen({index})"),
+            Message::Step(step) => write!(f, "Step({step:?})"),
+            Message::FocusMoved(movement) => write!(f, "FocusMoved({movement:?})"),
+        }
+    }
+}
+
+/// What [`Reveal::update`] asks `main.rs` to do. See this module's doc
+/// comment for why the machine returns a value instead of an `iced::Task`.
+pub enum Effect {
+    /// Nothing beyond the state change that already happened.
+    None,
+    /// Give this widget iced's keyboard focus.
+    Focus(iced::advanced::widget::Id),
+    /// `Backend::create_session` for this username.
+    CreateSession(String),
+    /// `Backend::respond`. `None` is the ack for an `info`/`error` message
+    /// that asked nothing.
+    Respond(Option<Password>),
+    /// `Backend::cancel_session`.
+    Cancel,
+    /// Record the start and hand off: write `username` to the state file,
+    /// then `Backend::start_session(cmd, env)`.
+    ///
+    /// PLAN.md names these as two effects (`RecordStart(username)` then
+    /// `Start { cmd, env }`). They are one variant here because `update`
+    /// returns exactly one effect per message and greetd's handoff has no
+    /// message between the two halves; `main.rs` performs them in PLAN.md's
+    /// order — the state file first, so a start that never completes still
+    /// leaves the timestamp the next boot's session-failed banner reads.
+    /// (**Stage 7** owns the write itself and the `env` contents.)
+    Start {
+        username: String,
+        cmd: Vec<String>,
+        env: Vec<String>,
+    },
+    /// **THE exit edge.** greetd accepted `start_session`; the session
+    /// starts as soon as this process exits. Produced in exactly one arm of
+    /// [`Reveal::update`], consumed in exactly one arm of `main.rs`, which
+    /// is the only place in this crate that calls `iced::exit()`.
+    Exit,
+}
+
+/// Hand-written: [`Effect::Respond`] carries a [`Password`], and
+/// [`Effect::Focus`] an iced id with no useful rendering. Keeping this impl
+/// explicit means a future variant cannot gain an unredacted `Debug` for
+/// free.
+impl std::fmt::Debug for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Effect::None => f.write_str("None"),
+            Effect::Focus(_) => f.write_str("Focus(..)"),
+            Effect::CreateSession(username) => write!(f, "CreateSession({username:?})"),
+            Effect::Respond(Some(_)) => f.write_str("Respond(Some(<redacted>))"),
+            Effect::Respond(None) => f.write_str("Respond(None)"),
+            Effect::Cancel => f.write_str("Cancel"),
+            Effect::Start { .. } => f.write_str("Start { .. }"),
+            Effect::Exit => f.write_str("Exit"),
+        }
+    }
+}
+
+/// The states of Architecture's diagram, and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// At rest: clock and date only (§7).
+    Idle,
+    /// Tiles are up. Nothing has been sent to greetd yet.
+    Selecting,
+    /// `create_session` (or the ack of an info message that followed it) is
+    /// in flight. No field is shown.
+    Creating,
+    /// greetd asked something and the field accepts the answer.
+    Prompting,
+    /// A response is in flight. The field is **disabled** — no second
+    /// submission is possible.
+    Authenticating,
+    /// A failed attempt is being waited out before the session is
+    /// re-created.
+    Delaying,
+    /// `cancel_session` is in flight. Any `Step` at all drops the machine
+    /// to `Idle`.
+    Cancelling,
+    /// `start_session` is in flight.
+    Starting,
+    /// greetd accepted the handoff; the process is on its way out.
+    Exiting,
+}
+
+/// One question from greetd, as the field renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Prompt {
+    /// `true` for an `auth_message` of type `secret` — the field masks its
+    /// input.
+    secret: bool,
+    /// greetd's own wording ("Password:", "Retype new password:").
+    text: String,
+}
+
+// ---------------------------------------------------------------------------
+// The state machine
+// ---------------------------------------------------------------------------
+
+/// The reveal flow's whole state, held as one field on `Greeter`.
+pub struct Reveal {
+    state: State,
+    /// The live answer buffer. Zeroized on every replacement and clear.
+    password: Password,
+    /// Who the conversation is for — the tile's `name`, or what was typed
+    /// into the "Not listed?" field. `None` at rest.
+    username: Option<String>,
+    /// The "Not listed?" field's contents. Echoed on screen, so not a
+    /// [`Password`].
+    username_input: String,
+    /// Whether that field is open.
+    username_field_open: bool,
+    /// greetd's current question, or `None` when it has not asked one.
+    prompt: Option<Prompt>,
+    /// The line under the field: greetd's info/error copy, the failure
+    /// countdown, or a transport failure.
+    message: Option<String>,
+    /// Failures **this boot**, for the escalating delay. Deliberately not
+    /// reset by a successful attempt or a return to `Idle`: the point is to
+    /// slow down a machine being guessed at, not to reward a lucky hit.
+    failures: u32,
+    /// When the current failure delay runs out.
+    delay_until: Option<Instant>,
+    /// When the field's rejected styling reverts.
+    rejected_until: Option<Instant>,
+    /// Last user activity, for the idle timeout.
+    last_activity: Instant,
+    /// Where the focus ring is. Ours, not iced's — see `modules::focus`.
+    focus: FocusTarget,
+    users: Roster,
+    /// Whether the previous boot's session died within
+    /// [`SESSION_FAILED_WINDOW_SECS`]. Computed once, at construction.
+    session_failed: bool,
+    /// `show_user_list` — whether tiles are drawn at all.
+    show_user_list: bool,
+    /// `session_command`, whitespace-split when the handoff happens.
+    session_command: String,
+    /// `failure_delay`, before the per-failure multiplier.
+    base_failure_delay: Duration,
+    /// `last-user` from the state file — the preselected tile.
+    last_user: Option<String>,
+    /// Injected so the timeout tests do not wait 30 seconds.
+    timeout: Duration,
+    /// Stage 7 renders the session pills; the machine already remembers
+    /// which one was chosen.
+    #[allow(dead_code)] // Stage 7: session pills read this
+    selected_session: usize,
+}
+
+impl Reveal {
+    /// Boot state: [`State::Idle`], empty buffer, no roster yet (discovery
+    /// resolves into [`Reveal::set_users`] a moment later — "Idle needs no
+    /// roster").
+    ///
+    /// `now_unix` is the wall clock in Unix seconds, only for the
+    /// session-failed window; `now` is the monotonic clock everything else
+    /// uses. Two clocks because the state file records wall time (it
+    /// outlives the process) while every timeout here must be immune to the
+    /// wall clock jumping.
+    pub fn new(config: &GreeterConfig, state: &SavedState, now: Instant, now_unix: u64) -> Self {
+        Reveal {
+            state: State::Idle,
+            password: Password::default(),
+            username: None,
+            username_input: String::new(),
+            username_field_open: false,
+            prompt: None,
+            message: None,
+            failures: 0,
+            delay_until: None,
+            rejected_until: None,
+            last_activity: now,
+            focus: FocusTarget::NotListed,
+            users: Roster { users: Vec::new() },
+            session_failed: session_failed(state, now_unix),
+            show_user_list: config.show_user_list,
+            session_command: config.session_command.clone(),
+            base_failure_delay: Duration::from_secs(config.failure_delay),
+            last_user: state.last_user.clone(),
+            timeout: IDLE_TIMEOUT,
+            selected_session: 0,
+        }
+    }
+
+    /// Replaces the roster wholesale when `modules::users::discover`'s task
+    /// resolves.
+    pub fn set_users(&mut self, users: Roster) {
+        self.users = users;
+        // Focus may be pointing at a tile the new roster does not have.
+        if !self.layout().contains(self.focus) {
+            if let Some(first) = self.layout().first() {
+                self.focus = first;
+            }
+        }
+    }
+
+    /// Whether anything beyond the at-rest clock is showing. `main.rs` uses
+    /// this to pick the §2 scrim (`LockRest` vs `LockAwake`) and to decide
+    /// whether to draw this module's view at all.
+    pub fn is_awake(&self) -> bool {
+        self.state != State::Idle
+    }
+
+    /// The state machine. Every transition in Architecture's diagram lives
+    /// in this one function, and nothing outside it changes `self.state`
+    /// (the test module aside, which sets it directly to build fixtures).
+    ///
+    /// `now` is injected rather than read — see this module's doc comment.
+    pub fn update(&mut self, message: Message, now: Instant) -> Effect {
+        match (self.state, message) {
+            // ---- Idle ------------------------------------------------
+            //
+            // §7 is "click or **any** key reveals", and `event_to_message`
+            // routes Tab, Enter and the arrows to their own messages before
+            // the machine ever sees them — so all three have to wake the
+            // surface too, or the greeter would sit at the clock under a
+            // user pressing Tab. (Found live in this stage's nested-niri
+            // run, where Tab was the first key tried.) Escape is the
+            // deliberate exception: at rest there is nothing to dismiss,
+            // and it must **not** exit — PLAN.md's diagram has no such edge
+            // and a greeter that quits on Escape hands control back to
+            // greetd for no reason.
+            (State::Idle, Message::Woke)
+            | (State::Idle, Message::FocusMoved(_))
+            | (State::Idle, Message::Submitted) => self.wake(now),
+            (State::Idle, Message::Step(step)) => self.ignore_step(&step),
+            (State::Idle, _) => Effect::None,
+
+            // ---- Selecting -------------------------------------------
+            (State::Selecting, Message::Woke) => self.mark_active(now),
+            (State::Selecting, Message::Dismissed) => {
+                self.return_to_idle();
+                Effect::None
+            }
+            (State::Selecting, Message::Tick) => self.check_idle(now),
+            (State::Selecting, Message::FocusMoved(movement)) => self.move_focus(movement, now),
+            (State::Selecting, Message::TileFocused(index)) => {
+                // An index from a stale view (the roster shrank between the
+                // frame and the click) must not move focus somewhere that
+                // does not exist.
+                if index < self.tile_count() {
+                    self.focus = FocusTarget::Tile(index);
+                }
+                self.mark_active(now)
+            }
+            (State::Selecting, Message::TileChosen(choice)) => self.choose(choice, now),
+            (State::Selecting, Message::UsernameChanged(value)) => {
+                self.username_input = value;
+                self.message = None;
+                self.mark_active(now)
+            }
+            (State::Selecting, Message::Submitted) => self.activate_focus(now),
+            (State::Selecting, Message::SessionChosen(index)) => {
+                self.selected_session = index;
+                self.mark_active(now)
+            }
+            (State::Selecting, Message::Step(step)) => self.ignore_step(&step),
+            (State::Selecting, _) => Effect::None,
+
+            // ---- Creating --------------------------------------------
+            (State::Creating, Message::Step(step)) => self.step_while_configuring(step, now),
+            (State::Creating, Message::Dismissed) => self.cancel(),
+            (State::Creating, Message::Tick) => self.check_idle_or_cancel(now),
+            (State::Creating, Message::Woke) => self.mark_active(now),
+            (State::Creating, _) => Effect::None,
+
+            // ---- Prompting -------------------------------------------
+            (State::Prompting, Message::Changed(password)) => {
+                // Assigning drops the previous buffer, which zeroizes it.
+                self.password = password;
+                self.message = None;
+                self.rejected_until = None;
+                self.mark_active(now)
+            }
+            (State::Prompting, Message::Submitted) => self.submit(now),
+            (State::Prompting, Message::Woke) => self.mark_active(now),
+            (State::Prompting, Message::Dismissed) => self.cancel(),
+            (State::Prompting, Message::Tick) => {
+                self.expire_rejection(now);
+                self.check_idle_or_cancel(now)
+            }
+            // Nothing is in flight in this state, so a `Step` here is a
+            // late reply to something already abandoned.
+            (State::Prompting, Message::Step(step)) => self.ignore_step(&step),
+            (State::Prompting, _) => Effect::None,
+
+            // ---- Authenticating --------------------------------------
+            (State::Authenticating, Message::Step(step)) => self.step_while_answering(step, now),
+            (State::Authenticating, Message::Dismissed) => self.cancel(),
+            (State::Authenticating, Message::Tick) => self.check_idle_or_cancel(now),
+            (State::Authenticating, Message::Woke) => self.mark_active(now),
+            // Everything else — a second Enter, a keystroke that beat the
+            // disabled field — is refused here as well as in `view`, so the
+            // "no second response" guarantee is a property of this function
+            // rather than of a widget's rendering.
+            (State::Authenticating, _) => Effect::None,
+
+            // ---- Delaying --------------------------------------------
+            (State::Delaying, Message::FailureDelayElapsed) => self.count_down(now),
+            (State::Delaying, Message::Dismissed) => self.cancel(),
+            (State::Delaying, Message::Woke) => self.mark_active(now),
+            (State::Delaying, Message::Step(step)) => self.ignore_step(&step),
+            (State::Delaying, _) => Effect::None,
+
+            // ---- Cancelling ------------------------------------------
+            //
+            // Architecture: "in `Cancelling` any `Step` is dropped and the
+            // machine goes `Idle`". The first reply to arrive may be the
+            // *abandoned* request's, not the cancel's — the backend
+            // serialises them but has no message ids to tell them apart —
+            // and either way the surface belongs at rest.
+            (State::Cancelling, Message::Step(_)) => {
+                self.return_to_idle();
+                Effect::None
+            }
+            (State::Cancelling, _) => Effect::None,
+
+            // ---- Starting --------------------------------------------
+            //
+            // ==================================================
+            //  THE exit edge. greetd accepted the handoff.
+            //
+            //  The only arm in this crate that produces
+            //  `Effect::Exit`, which `main.rs` turns into the only
+            //  `iced::exit()` call there is. See this module's doc
+            //  comment and
+            //  `tests::exit_is_produced_by_exactly_one_state_and_message`.
+            // ==================================================
+            (State::Starting, Message::Step(Step::Success)) => {
+                self.state = State::Exiting;
+                Effect::Exit
+            }
+            (State::Starting, Message::Step(step)) => self.start_failed(step, now),
+            // No cancel after `start_session`: greetd's protocol allows
+            // `cancel_session` only while the session is still under
+            // configuration.
+            (State::Starting, _) => Effect::None,
+
+            // ---- Exiting ---------------------------------------------
+            //
+            // Terminal. The process is already on its way out; nothing that
+            // arrives in the meantime may change anything.
+            (State::Exiting, _) => Effect::None,
+        }
+    }
+
+    // ---- Transitions -----------------------------------------------------
+
+    /// `Idle` → `Selecting`: clear everything from the previous visit and
+    /// preselect the last user, or open the username field when there are
+    /// no tiles to show.
+    fn wake(&mut self, now: Instant) -> Effect {
+        self.clear_secret();
+        self.username = None;
+        self.username_input.clear();
+        self.prompt = None;
+        self.message = None;
+        self.rejected_until = None;
+        self.delay_until = None;
+        self.state = State::Selecting;
+        self.last_activity = now;
+
+        if self.tile_count() > 0 {
+            self.username_field_open = false;
+            self.focus = FocusTarget::Tile(self.preselected_index());
+            Effect::None
+        } else {
+            // No tiles: `show_user_list #false`, or discovery found nobody.
+            // The username field is the only way in, so open it and put
+            // iced's own focus in it.
+            self.username_field_open = true;
+            self.focus = FocusTarget::Field;
+            Effect::Focus(username_input_id())
+        }
+    }
+
+    /// A tile was activated.
+    fn choose(&mut self, choice: Choice, now: Instant) -> Effect {
+        self.last_activity = now;
+        match choice {
+            Choice::User(index) => match self.users.users.get(index) {
+                Some(user) => {
+                    let username = user.name.clone();
+                    self.focus = FocusTarget::Tile(index);
+                    self.start_conversation(username)
+                }
+                // A stale index: redraw rather than start a login for
+                // whoever happens to be at that position now.
+                None => Effect::None,
+            },
+            Choice::NotListed => {
+                self.username_field_open = true;
+                self.focus = FocusTarget::Field;
+                self.message = None;
+                Effect::Focus(username_input_id())
+            }
+        }
+    }
+
+    /// Enter, while `Selecting`: activate whatever the focus ring is on.
+    fn activate_focus(&mut self, now: Instant) -> Effect {
+        self.last_activity = now;
+        match self.focus {
+            FocusTarget::Tile(index) => self.choose(Choice::User(index), now),
+            FocusTarget::NotListed => self.choose(Choice::NotListed, now),
+            FocusTarget::Field => {
+                let username = self.username_input.trim().to_string();
+                if username.is_empty() {
+                    // Not an attempt: greetd would answer `auth_error` for
+                    // an empty username, and every failed attempt reaches
+                    // `pam_faillock`, whose stock Arch policy locks the
+                    // account after three. This is the cheapest place not
+                    // to spend one.
+                    return Effect::None;
+                }
+                self.start_conversation(username)
+            }
+            // Stage 6 executes power actions; Stage 7 selects sessions.
+            FocusTarget::Power(_) | FocusTarget::Session(_) => Effect::None,
+        }
+    }
+
+    /// `Selecting` → `Creating`, for a named account.
+    fn start_conversation(&mut self, username: String) -> Effect {
+        self.message = None;
+        self.state = State::Creating;
+        self.username = Some(username.clone());
+        Effect::CreateSession(username)
+    }
+
+    /// Enter, in the answer field.
+    fn submit(&mut self, now: Instant) -> Effect {
+        self.last_activity = now;
+        if self.password.is_empty() {
+            // See `activate_focus` for the faillock reasoning.
+            return Effect::None;
+        }
+        // Moved, not copied: while the response is in flight this struct
+        // holds no secret at all.
+        let password = std::mem::take(&mut self.password);
+        self.state = State::Authenticating;
+        self.message = None;
+        self.rejected_until = None;
+        Effect::Respond(Some(password))
+    }
+
+    /// A reply that arrived while the session was still being configured.
+    fn step_while_configuring(&mut self, step: Step, now: Instant) -> Effect {
+        match step {
+            Step::Prompt { secret, text } => self.ask(secret, text, now),
+            // greetd sends an info message before the first prompt in the
+            // fingerprint case; it asked nothing, so ack it and keep
+            // waiting.
+            Step::Info(copy) | Step::Error(copy) => {
+                self.message = Some(copy);
+                Effect::Respond(None)
+            }
+            Step::Success => self.hand_off(now),
+            // No password was ever submitted here, so this is not a wrong
+            // guess to slow down — it is an account greetd will not
+            // configure (an unknown user, a locked one). Back to the tiles
+            // with the reason.
+            Step::Failed(copy) | Step::Unavailable(copy) => self.abandon(copy, now),
+        }
+    }
+
+    /// A reply that arrived while a response was in flight.
+    fn step_while_answering(&mut self, step: Step, now: Instant) -> Effect {
+        match step {
+            Step::Prompt { secret, text } => self.ask(secret, text, now),
+            // Shown and acked, and the field stays disabled until the next
+            // prompt — see refinement 1 in this module's doc comment.
+            Step::Info(copy) | Step::Error(copy) => {
+                self.message = Some(copy);
+                Effect::Respond(None)
+            }
+            Step::Success => self.hand_off(now),
+            // greetd has destroyed the session; only a fresh
+            // `create_session` can continue. The payload is PAM's own
+            // wording ("pam_authenticate: Authentication failure") and is
+            // deliberately **not** shown: §7's copy for this is the
+            // countdown below.
+            Step::Failed(_) => self.fail(now),
+            Step::Unavailable(copy) => self.abandon(copy, now),
+        }
+    }
+
+    /// greetd asked a question: show it and let the field take the answer.
+    fn ask(&mut self, secret: bool, text: String, now: Instant) -> Effect {
+        self.clear_secret();
+        self.prompt = Some(Prompt { secret, text });
+        self.state = State::Prompting;
+        self.focus = FocusTarget::Field;
+        self.last_activity = now;
+        Effect::Focus(password_input_id())
+    }
+
+    /// The session is configured: record the start and hand off to greetd.
+    fn hand_off(&mut self, now: Instant) -> Effect {
+        let cmd: Vec<String> = self
+            .session_command
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        if cmd.is_empty() {
+            return self.abandon(NO_SESSION_COMMAND.to_string(), now);
+        }
+
+        self.clear_secret();
+        self.prompt = None;
+        self.message = Some(STARTING_COPY.to_string());
+        self.state = State::Starting;
+        self.last_activity = now;
+
+        Effect::Start {
+            // `username` is always `Some` here — every path into this state
+            // went through `start_conversation` — but a login surface does
+            // not `expect()`; an empty name simply records nothing.
+            username: self.username.clone().unwrap_or_default(),
+            cmd,
+            // Stage 7 fills this in (`XDG_SESSION_TYPE`,
+            // `XDG_CURRENT_DESKTOP`).
+            env: Vec::new(),
+        }
+    }
+
+    /// greetd refused the handoff. The session is gone, so the only way
+    /// forward is a fresh `create_session` — see refinement 3 in this
+    /// module's doc comment.
+    fn start_failed(&mut self, step: Step, now: Instant) -> Effect {
+        let copy = match step {
+            Step::Failed(copy) | Step::Unavailable(copy) | Step::Info(copy) | Step::Error(copy) => {
+                copy
+            }
+            // greetd does not answer `start_session` with a question; if it
+            // ever did, treating it as a refusal is the safe reading.
+            Step::Prompt { text, .. } => text,
+            Step::Success => return Effect::None,
+        };
+        self.abandon(copy, now)
+    }
+
+    /// A wrong answer: wait out an escalating delay, then re-create.
+    fn fail(&mut self, now: Instant) -> Effect {
+        self.failures = self.failures.saturating_add(1);
+        let delay = failure_delay(self.base_failure_delay, self.failures);
+
+        self.clear_secret();
+        // The prompt deliberately **stays**: PLAN.md's failure-delay copy is
+        // "field disabled, 'Incorrect password. Try again in N s.'", and a
+        // field that vanished for the delay and came back would make the
+        // whole stack jump. `answer_field` renders it disabled because only
+        // `Prompting` accepts input.
+        self.delay_until = Some(now + delay);
+        self.rejected_until = Some(now + REJECTED_FOR);
+        self.message = Some(countdown_copy(delay));
+        self.state = State::Delaying;
+        Effect::None
+    }
+
+    /// One second of the failure delay. Also the edge that re-creates the
+    /// session once it runs out (greetd destroyed the old one on
+    /// `auth_error`).
+    fn count_down(&mut self, now: Instant) -> Effect {
+        self.expire_rejection(now);
+
+        // Belt and braces: the longest delay is
+        // `failure_delay × 5` = 10 s by default, well inside the 30 s idle
+        // timeout, so this branch is normally unreachable. It exists so a
+        // configured `failure_delay` larger than the timeout cannot leave
+        // the surface awake forever.
+        if now.duration_since(self.last_activity) >= self.timeout {
+            return self.cancel();
+        }
+
+        let remaining = match self.delay_until {
+            Some(deadline) => deadline.saturating_duration_since(now),
+            None => Duration::ZERO,
+        };
+
+        if remaining.is_zero() {
+            self.delay_until = None;
+            self.message = None;
+            return match self.username.clone() {
+                Some(username) => self.start_conversation(username),
+                // No account to retry — nothing sane to do but go back to
+                // the tiles.
+                None => self.abandon(String::new(), now),
+            };
+        }
+
+        // Redraw the countdown. `remaining` is rounded up so the copy never
+        // says "0 s".
+        self.message = Some(countdown_copy(remaining));
+        Effect::None
+    }
+
+    /// Escape, or the idle timeout, while a session is under
+    /// configuration.
+    fn cancel(&mut self) -> Effect {
+        self.clear_secret();
+        self.prompt = None;
+        self.message = None;
+        self.rejected_until = None;
+        self.delay_until = None;
+        self.state = State::Cancelling;
+        Effect::Cancel
+    }
+
+    /// Back to the tiles with a message: greetd said no, or said nothing
+    /// usable, and the conversation has to start over.
+    fn abandon(&mut self, copy: String, now: Instant) -> Effect {
+        self.clear_secret();
+        self.prompt = None;
+        self.username = None;
+        self.delay_until = None;
+        self.message = if copy.is_empty() { None } else { Some(copy) };
+        self.state = State::Selecting;
+        self.last_activity = now;
+
+        if self.tile_count() > 0 && !self.username_field_open {
+            self.focus = FocusTarget::Tile(self.preselected_index());
+            Effect::None
+        } else {
+            // The username field is what the user will type into next, and
+            // iced's focus is currently on a password field that this frame
+            // removes from the tree.
+            self.username_field_open = true;
+            self.focus = FocusTarget::Field;
+            Effect::Focus(username_input_id())
+        }
+    }
+
+    /// Back to rest, with every buffer cleared.
+    fn return_to_idle(&mut self) {
+        self.clear_secret();
+        self.username = None;
+        self.username_input.clear();
+        self.username_field_open = false;
+        self.prompt = None;
+        self.message = None;
+        self.delay_until = None;
+        self.rejected_until = None;
+        self.state = State::Idle;
+        // `failures` deliberately survives — see its field doc comment.
+    }
+
+    // ---- Small helpers ---------------------------------------------------
+
+    /// Replace the buffer with an empty one, zeroizing the old contents via
+    /// [`Password`]'s `Drop`.
+    fn clear_secret(&mut self) {
+        self.password = Password::default();
+    }
+
+    fn mark_active(&mut self, now: Instant) -> Effect {
+        self.last_activity = now;
+        Effect::None
+    }
+
+    /// The idle check for states with no session to cancel.
+    fn check_idle(&mut self, now: Instant) -> Effect {
+        self.expire_rejection(now);
+        if now.duration_since(self.last_activity) >= self.timeout {
+            self.return_to_idle();
+        }
+        Effect::None
+    }
+
+    /// The idle check for states that *do* hold a greetd session.
+    fn check_idle_or_cancel(&mut self, now: Instant) -> Effect {
+        if now.duration_since(self.last_activity) >= self.timeout {
+            return self.cancel();
+        }
+        Effect::None
+    }
+
+    fn expire_rejection(&mut self, now: Instant) {
+        if self.rejected_until.is_some_and(|until| now >= until) {
+            self.rejected_until = None;
+        }
+    }
+
+    /// A `Step` that arrived in a state with nothing in flight. Logged by
+    /// **variant name only** — greetd's own wording may name an account or
+    /// a PAM module, and this is a line nobody is reading in context.
+    fn ignore_step(&mut self, step: &Step) -> Effect {
+        eprintln!(
+            "saola-greeter: ignoring a late {} reply while {:?}",
+            step_kind(step),
+            self.state
+        );
+        Effect::None
+    }
+
+    fn move_focus(&mut self, movement: focus::Move, now: Instant) -> Effect {
+        self.last_activity = now;
+        let layout = self.layout();
+        let Some(next) = focus::advance(&layout, self.focus, movement) else {
+            return Effect::None;
+        };
+        if next == self.focus {
+            return Effect::None;
+        }
+        self.focus = next;
+        // A text field only receives keystrokes while iced considers it
+        // focused, so moving *onto* the field has to hand iced's focus over
+        // as well as move our own ring.
+        if next == FocusTarget::Field {
+            Effect::Focus(username_input_id())
+        } else {
+            Effect::None
+        }
+    }
+
+    /// What is on screen, for `modules::focus`. Built fresh on every
+    /// traversal so it can never disagree with `view`.
+    fn layout(&self) -> focus::Layout {
+        focus::Layout {
+            tiles: self.tile_count(),
+            not_listed: self.state == State::Selecting,
+            field: self.username_field_open || self.prompt.is_some(),
+            // Stages 7 and 6 fill these in; the traversal already handles
+            // them (see `modules::focus`'s own tests).
+            sessions: 0,
+            power: Vec::new(),
+        }
+    }
+
+    /// How many tiles are drawn. `show_user_list #false` hides them all;
+    /// the "Not listed?" entry is always offered regardless (Architecture's
+    /// Users row).
+    fn tile_count(&self) -> usize {
+        if self.show_user_list {
+            self.users.users.len()
+        } else {
+            0
+        }
+    }
+
+    /// The tile the surface wakes on: `last-user` from the state file, else
+    /// the first one.
+    fn preselected_index(&self) -> usize {
+        self.last_user
+            .as_deref()
+            .and_then(|last| {
+                self.users
+                    .users
+                    .iter()
+                    .position(|user| user.name.as_str() == last)
+            })
+            .unwrap_or(0)
+    }
+
+    /// The account the current conversation belongs to, when it is one of
+    /// the listed ones.
+    fn chosen_user(&self) -> Option<&User> {
+        let username = self.username.as_deref()?;
+        self.users
+            .users
+            .iter()
+            .find(|user| user.name.as_str() == username)
+    }
+
+    /// greetd's current question. Only the tests read it — `view` has the
+    /// whole [`Prompt`] in hand — so it is compiled only for them rather
+    /// than carrying a dead-code allow.
+    #[cfg(test)]
+    fn prompt_text(&self) -> Option<&str> {
+        self.prompt.as_ref().map(|prompt| prompt.text.as_str())
+    }
+
+    // ---- Subscription ----------------------------------------------------
+
+    /// The two timers, each armed only where it can fire: the idle-timeout
+    /// tick while the surface is awake with a live (or forming) session,
+    /// and the failure countdown while `Delaying`. At rest, neither is
+    /// armed — an idle greeter still redraws only on the clock's minute
+    /// tick.
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.ticks() {
+            iced::time::every(TICK).map(|_instant| Message::Tick)
+        } else if self.counts_down() {
+            iced::time::every(TICK).map(|_instant| Message::FailureDelayElapsed)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// The predicate [`Self::subscription`] branches on, split out because
+    /// `iced::Subscription`'s `Debug` carries no recipe information, so "is
+    /// the timer running?" is only assertable at this level.
+    fn ticks(&self) -> bool {
+        matches!(
+            self.state,
+            State::Selecting | State::Creating | State::Prompting | State::Authenticating
+        )
+    }
+
+    fn counts_down(&self) -> bool {
+        self.state == State::Delaying
+    }
+
+    // ---- View ------------------------------------------------------------
+
+    /// The awake surface: tiles, or the chosen account and greetd's
+    /// question, plus the message line. `main.rs` only calls this when
+    /// [`Self::is_awake`] — at rest §7 shows the clock and date and nothing
+    /// else.
+    pub fn view(&self, t: &Theme) -> Element<'_, Message> {
+        let mut stack = column![]
+            .align_x(Center)
+            .spacing(t.sizes.lock_stack_gap)
+            .width(Length::Shrink);
+
+        if self.session_failed {
+            stack = stack.push(
+                text(SESSION_FAILED_COPY)
+                    .font(ui_font_regular(t))
+                    .size(t.typography.size.secondary)
+                    .color(t.palette.accent_light.into_iced()),
+            );
+        }
+
+        match self.state {
+            // `main.rs` does not call this at rest; an empty column is the
+            // total-function answer rather than an `unreachable!`.
+            State::Idle => {}
+            State::Selecting => {
+                if self.tile_count() > 0 {
+                    stack = stack.push(self.tiles(t));
+                }
+                if self.username_field_open {
+                    stack = stack.push(self.username_field(t));
+                }
+            }
+            _ => {
+                stack = stack.push(self.account(t));
+                if let Some(prompt) = &self.prompt {
+                    stack = stack.push(
+                        text(prompt.text.as_str())
+                            .font(ui_font_regular(t))
+                            .size(t.typography.size.body)
+                            .color(t.on_ink.secondary.into_iced()),
+                    );
+                    stack = stack.push(self.answer_field(t, prompt));
+                }
+            }
+        }
+
+        if let Some(message) = &self.message {
+            // §1: accent-light is accent-coloured text on ink — hints and
+            // error copy both. Severity is carried by the wording; this
+            // design system has no danger colour.
+            stack = stack.push(
+                text(message.as_str())
+                    .font(ui_font_regular(t))
+                    .size(t.typography.size.body)
+                    .color(t.palette.accent_light.into_iced()),
+            );
+        }
+
+        stack.into()
+    }
+
+    /// The §7 tile strip: every listed account, then "Not listed?".
+    fn tiles(&self, t: &Theme) -> Element<'_, Message> {
+        let mut strip = row![].spacing(t.sizes.lock_stack_gap).align_y(Center);
+
+        for (index, user) in self.users.users.iter().enumerate() {
+            let focused = self.focus == FocusTarget::Tile(index);
+            let content = column![
+                avatar::view(t, &user.avatar, t.sizes.avatar_lock),
+                text(user.display_name.clone())
+                    .font(ui_font(t))
+                    .size(t.typography.size.launcher_input),
+            ]
+            .align_x(Center)
+            .spacing(t.sizes.pill_gap);
+
+            let tile = button(content)
+                .padding(t.sizes.popover_padding)
+                // §4's "hit target, minimum: 44px (touch and
+                // lock/greeter)". The avatar alone is already taller; the
+                // floor is stated so a future icon-only tile cannot fall
+                // below it.
+                .height(Length::Shrink)
+                .style(style::button::selection_tile(
+                    t,
+                    Surface::Ink,
+                    focused,
+                    focused,
+                ))
+                .on_press(Message::TileChosen(Choice::User(index)));
+
+            // The pointer moves the focus ring too, so the ring always
+            // agrees with what a click would do — iced's `button` has no
+            // hover message of its own, hence the wrapper.
+            strip = strip.push(mouse_area(tile).on_enter(Message::TileFocused(index)));
+        }
+
+        let not_listed_focused = self.focus == FocusTarget::NotListed;
+        strip = strip.push(
+            button(
+                text("Not listed?")
+                    .font(ui_font(t))
+                    .size(t.typography.size.launcher_input),
+            )
+            .padding(t.sizes.popover_padding)
+            .height(t.sizes.hit_target_touch.max(t.sizes.hit_target_bar))
+            .style(style::button::selection_tile(
+                t,
+                Surface::Ink,
+                not_listed_focused,
+                not_listed_focused,
+            ))
+            .on_press(Message::TileChosen(Choice::NotListed)),
+        );
+
+        strip.into()
+    }
+
+    /// The account the conversation belongs to: its avatar and display
+    /// name when it is a listed one, otherwise just the typed username.
+    fn account(&self, t: &Theme) -> Element<'_, Message> {
+        let name = self
+            .chosen_user()
+            .map(|user| user.display_name.clone())
+            .or_else(|| self.username.clone())
+            .unwrap_or_default();
+
+        let mut stack = column![].align_x(Center).spacing(t.sizes.pill_gap);
+        if let Some(user) = self.chosen_user() {
+            stack = stack.push(avatar::view(t, &user.avatar, t.sizes.avatar_lock));
+        }
+        stack = stack.push(
+            text(name)
+                .font(ui_font(t))
+                .size(t.typography.size.launcher_input)
+                .color(t.on_ink.primary.into_iced()),
+        );
+        stack.into()
+    }
+
+    /// The "Not listed?" username field. Never masked — a username is not a
+    /// secret, and typing one blind is a needless way to fail a login.
+    fn username_field(&self, t: &Theme) -> Element<'_, Message> {
+        let field = text_input("Username", &self.username_input)
+            .id(username_input_id())
+            .font(ui_font_regular(t))
+            .size(t.typography.size.launcher_input)
+            .padding(field_padding(t))
+            .width(Length::Fixed(t.sizes.popover_width))
+            .style(style::text_input::prompt(t, Surface::Ink))
+            .on_input(Message::UsernameChanged)
+            .on_submit(Message::Submitted);
+        field.into()
+    }
+
+    /// greetd's answer field. Disabled while a response is in flight, and
+    /// wearing the rejected ring for [`REJECTED_FOR`] after a failure.
+    fn answer_field(&self, t: &Theme, prompt: &Prompt) -> Element<'_, Message> {
+        // Only `Prompting` accepts input: in `Authenticating` a response is
+        // already in flight, and in `Delaying` the attempt is being waited
+        // out. `on_input`/`on_submit` being `None` is what iced reads as
+        // "disabled".
+        let accepting = self.state == State::Prompting;
+
+        // The two prompt styles are distinct opaque closure types, so the
+        // choice has to be boxed rather than branched around the builder.
+        let rejected = self.rejected_until.is_some();
+        let styling: FieldStyle = if rejected {
+            Box::new(style::text_input::prompt_rejected(t, Surface::Ink))
+        } else {
+            Box::new(style::text_input::prompt(t, Surface::Ink))
+        };
+
+        text_input("", self.password.displayable())
+            .id(password_input_id())
+            .secure(prompt.secret)
+            .font(ui_font_regular(t))
+            .size(t.typography.size.launcher_input)
+            .padding(field_padding(t))
+            .width(Length::Fixed(t.sizes.popover_width))
+            .style(move |theme, status| styling(theme, status))
+            .on_input_maybe(accepting.then_some(|value: String| {
+                // The `String` iced hands over is moved straight into a
+                // zeroizing buffer and never copied again on this side.
+                Message::Changed(Password::new(value))
+            }))
+            .on_submit_maybe(accepting.then_some(Message::Submitted))
+            .into()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free functions
+// ---------------------------------------------------------------------------
+
+/// One of `saola_theme`'s two prompt-field styles, chosen at render time.
+///
+/// `style::text_input::prompt` and `::prompt_rejected` return distinct
+/// opaque `impl Fn` types, so the choice between them cannot be an
+/// `if`/`else` around the builder call — it has to be boxed, and the boxed
+/// type is worth a name.
+type FieldStyle = Box<dyn Fn(&iced::Theme, text_input::Status) -> text_input::Style>;
+
+/// iced's default `LineHeight::Relative(1.3)` (verified in
+/// `iced_core-0.14.0/src/text.rs`). Not a design token — it is a property
+/// of the renderer — but [`field_padding`] needs it to turn the
+/// `field_lock` height token into the padding iced actually accepts, since
+/// `text_input` has no `height` builder.
+const DEFAULT_LINE_HEIGHT: f32 = 1.3;
+
+/// Vertical padding that makes a `launcher_input`-sized field exactly
+/// `field_lock` (62 px) tall, with `popover_padding` either side. Every
+/// number comes from a token; the arithmetic is the derivation, spelled out
+/// here rather than as a constant.
+fn field_padding(t: &Theme) -> iced::Padding {
+    let content = t.typography.size.launcher_input * DEFAULT_LINE_HEIGHT;
+    let vertical = ((t.sizes.field_lock - content) / 2.0).max(0.0);
+    iced::Padding {
+        top: vertical,
+        right: t.sizes.popover_padding,
+        bottom: vertical,
+        left: t.sizes.popover_padding,
+    }
+}
+
+/// `failure_delay × min(failures, 5)` — Architecture's escalating,
+/// greeter-side delay.
+fn failure_delay(base: Duration, failures: u32) -> Duration {
+    base * failures.min(MAX_FAILURE_MULTIPLIER)
+}
+
+/// §7's wrong-password copy. Rounded **up** so the last second still reads
+/// "1 s" rather than "0 s".
+fn countdown_copy(remaining: Duration) -> String {
+    let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+    format!("Incorrect password. Try again in {seconds} s.")
+}
+
+/// Whether the previous boot's session died inside
+/// [`SESSION_FAILED_WINDOW_SECS`].
+///
+/// A clock that went backwards (`now_unix` earlier than the recorded start)
+/// reads as "not recent": a wrong banner on a login screen teaches people
+/// to ignore it.
+fn session_failed(state: &SavedState, now_unix: u64) -> bool {
+    match state.last_session_started_at {
+        Some(started) => now_unix
+            .checked_sub(started)
+            .is_some_and(|elapsed| elapsed < SESSION_FAILED_WINDOW_SECS),
+        None => false,
+    }
+}
+
+/// A [`Step`]'s variant name, with none of its payload — the only thing
+/// this module ever logs about a reply.
+fn step_kind(step: &Step) -> &'static str {
+    match step {
+        Step::Prompt { .. } => "prompt",
+        Step::Info(_) => "info",
+        Step::Error(_) => "error",
+        Step::Success => "success",
+        Step::Failed(_) => "auth_error",
+        Step::Unavailable(_) => "error",
+    }
+}
+
+/// Maps a raw iced event to a reveal message, or `None` to ignore it.
+///
+/// Split out of the subscription closure so the routing rules are a pure
+/// function and can be unit-tested (there is no way to synthesise an
+/// `iced::Subscription`'s output without a running runtime).
+///
+/// Note on Escape and Enter: iced's `text_input` *captures* both, so
+/// `main.rs`'s listener deliberately ignores the event status — a
+/// status-filtered listener would never see the Escape that dismisses the
+/// prompt. Enter therefore arrives twice while the field is focused (once
+/// here, once from the field's own `on_submit`); the second one lands in
+/// `Authenticating`, where every message is a no-op, which is exactly what
+/// [`tests::submitting_while_authenticating_is_a_no_op`] pins.
+pub fn event_to_message(event: &iced::Event) -> Option<Message> {
+    use iced::keyboard::{key::Named, Event as Keyboard, Key};
+    use iced::mouse::Event as Mouse;
+    use iced::touch::Event as Touch;
+
+    match event {
+        iced::Event::Keyboard(Keyboard::KeyPressed { key, modifiers, .. }) => match key {
+            Key::Named(Named::Escape) => Some(Message::Dismissed),
+            Key::Named(Named::Enter) => Some(Message::Submitted),
+            Key::Named(Named::Tab) => Some(Message::FocusMoved(if modifiers.shift() {
+                focus::Move::Previous
+            } else {
+                focus::Move::Next
+            })),
+            Key::Named(Named::ArrowLeft) => Some(Message::FocusMoved(focus::Move::Left)),
+            Key::Named(Named::ArrowRight) => Some(Message::FocusMoved(focus::Move::Right)),
+            Key::Named(Named::ArrowUp) => Some(Message::FocusMoved(focus::Move::Up)),
+            Key::Named(Named::ArrowDown) => Some(Message::FocusMoved(focus::Move::Down)),
+            // Any other key at all — §7's "click or any key reveals". The
+            // key itself is dropped here and never reaches the machine.
+            _ => Some(Message::Woke),
+        },
+        iced::Event::Mouse(Mouse::ButtonPressed(_)) => Some(Message::Woke),
+        iced::Event::Touch(Touch::FingerPressed { .. }) => Some(Message::Woke),
+        // Everything else — pointer motion, key releases, window events —
+        // is not activity for this purpose. Moving the mouse must not wake
+        // the greeter: a nudged desk would light the screen all night.
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // `unwrap`/`expect` are banned on this crate's runtime paths
+    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
+    // A test is not a runtime path: a failed `expect` here is how a test
+    // reports a broken fixture, and rewriting each one as a match would
+    // make the failures harder to read, not the greeter safer.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::backend::{Backend, Call, FakeBackend};
+    use crate::modules::users::{Roster, User};
+    use saola_theme::avatar::Avatar;
+    use std::sync::Arc;
+
+    const PASSWORD: &str = "hunter2";
+
+    fn roster(names: &[&str]) -> Roster {
+        Roster {
+            users: names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| User {
+                    name: (*name).to_string(),
+                    display_name: format!("{name} the tester"),
+                    uid: 1000 + index as u32,
+                    avatar: Avatar::Initials("T".to_string()),
+                })
+                .collect(),
+        }
+    }
+
+    /// A miniature `main.rs`: it performs the effects the machine returns
+    /// against a [`FakeBackend`] and feeds every resulting [`Step`] back in,
+    /// exactly the way `Greeter::update`'s `Effect` arms do. Tests therefore
+    /// exercise the whole loop — machine, effect, backend, step — not just
+    /// one `update` call.
+    struct Harness {
+        reveal: Reveal,
+        backend: Arc<FakeBackend>,
+        now: Instant,
+        effects: Vec<String>,
+    }
+
+    impl Harness {
+        fn new(script: impl IntoIterator<Item = Step>, users: &[&str]) -> Self {
+            Self::with_config(
+                script,
+                users,
+                GreeterConfig::default(),
+                SavedState::default(),
+            )
+        }
+
+        fn with_config(
+            script: impl IntoIterator<Item = Step>,
+            users: &[&str],
+            config: GreeterConfig,
+            state: SavedState,
+        ) -> Self {
+            let now = Instant::now();
+            let mut reveal = Reveal::new(&config, &state, now, 0);
+            reveal.set_users(roster(users));
+            Harness {
+                reveal,
+                backend: Arc::new(FakeBackend::new(script)),
+                now,
+                effects: Vec::new(),
+            }
+        }
+
+        /// Deliver one message and run the resulting effect chain to
+        /// quiescence.
+        async fn send(&mut self, message: Message) {
+            let mut effect = self.reveal.update(message, self.now);
+            // A guard rather than `loop {}`: a machine that ping-ponged
+            // between two effects would hang the test run instead of
+            // failing it.
+            for _ in 0..32 {
+                self.effects.push(format!("{effect:?}"));
+                let step = match effect {
+                    Effect::None | Effect::Focus(_) | Effect::Exit => return,
+                    Effect::CreateSession(username) => self.backend.create_session(username).await,
+                    Effect::Respond(response) => self.backend.respond(response).await,
+                    Effect::Cancel => self.backend.cancel_session().await,
+                    Effect::Start { cmd, env, .. } => self.backend.start_session(cmd, env).await,
+                };
+                effect = self.reveal.update(Message::Step(step), self.now);
+            }
+            panic!("the effect chain did not settle");
+        }
+
+        /// Wake, then choose the first tile — the shape almost every test
+        /// below starts from.
+        async fn choose_first_user(&mut self) {
+            self.send(Message::Woke).await;
+            self.send(Message::TileChosen(Choice::User(0))).await;
+        }
+
+        async fn type_and_submit(&mut self, value: &str) {
+            self.send(Message::Changed(Password::new(value.to_string())))
+                .await;
+            self.send(Message::Submitted).await;
+        }
+
+        fn advance(&mut self, by: Duration) {
+            self.now += by;
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.backend.calls()
+        }
+    }
+
+    fn password_ok() -> Vec<Step> {
+        vec![
+            Step::Prompt {
+                secret: true,
+                text: "Password:".to_string(),
+            },
+            Step::Success,
+            Step::Success,
+        ]
+    }
+
+    // ---- The happy path --------------------------------------------------
+
+    #[tokio::test]
+    async fn the_ok_path_reaches_the_exit_edge() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+
+        harness.choose_first_user().await;
+        assert_eq!(harness.reveal.state, State::Prompting);
+
+        harness.type_and_submit(PASSWORD).await;
+
+        assert_eq!(harness.reveal.state, State::Exiting);
+        assert!(harness.effects.iter().any(|effect| effect == "Exit"));
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: true },
+                Call::StartSession {
+                    cmd: vec!["niri-session".to_string()],
+                    env: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_password_buffer_is_empty_after_respond() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                // Nothing after the prompt: the machine parks in
+                // `Authenticating` with the response in flight, which is
+                // exactly the window this test cares about.
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness
+            .send(Message::Changed(Password::new(PASSWORD.to_string())))
+            .await;
+        assert!(!harness.reveal.password.is_empty());
+
+        // Take the effect directly rather than through the harness, so the
+        // buffer is inspected at the moment the response leaves.
+        let effect = harness.reveal.update(Message::Submitted, harness.now);
+        assert!(matches!(effect, Effect::Respond(Some(_))));
+        assert!(
+            harness.reveal.password.is_empty(),
+            "the password stayed in the machine after Respond"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_submission_never_reaches_greetd() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.choose_first_user().await;
+
+        harness.send(Message::Submitted).await;
+
+        assert_eq!(harness.reveal.state, State::Prompting);
+        assert_eq!(harness.calls(), vec![Call::CreateSession("jordan".into())]);
+    }
+
+    // ---- Failure and the escalating delay --------------------------------
+
+    #[tokio::test]
+    async fn a_wrong_password_delays_then_re_creates_the_session() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Failed("pam_authenticate: Authentication failure".to_string()),
+                // The re-created session's prompt.
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness.type_and_submit("wrong").await;
+
+        assert_eq!(harness.reveal.state, State::Delaying);
+        assert!(harness.reveal.password.is_empty());
+        assert_eq!(harness.reveal.failures, 1);
+        assert!(harness
+            .reveal
+            .message
+            .as_deref()
+            .is_some_and(|copy| copy.contains("Incorrect password")));
+
+        // Not yet.
+        harness.send(Message::FailureDelayElapsed).await;
+        assert_eq!(harness.reveal.state, State::Delaying);
+
+        harness.advance(Duration::from_secs(2));
+        harness.send(Message::FailureDelayElapsed).await;
+
+        assert_eq!(harness.reveal.state, State::Prompting);
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: true },
+                // greetd destroyed the session on auth_error, so the retry
+                // is a fresh `create_session`, never another `respond`.
+                Call::CreateSession("jordan".to_string()),
+            ]
+        );
+    }
+
+    /// The field stays on screen for the delay, disabled — PLAN.md's
+    /// wording, and no layout jump.
+    #[tokio::test]
+    async fn the_field_stays_up_and_disabled_while_delaying() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Failed("no".to_string()),
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness.type_and_submit("wrong").await;
+
+        assert_eq!(harness.reveal.state, State::Delaying);
+        assert_eq!(harness.reveal.prompt_text(), Some("Password:"));
+        // The rejected ring is on for its 1.2 s, and the layout still has a
+        // field in it for focus traversal.
+        assert!(harness.reveal.rejected_until.is_some());
+        assert!(harness.reveal.layout().field);
+    }
+
+    #[tokio::test]
+    async fn the_failure_delay_escalates_and_is_capped() {
+        let base = Duration::from_secs(2);
+        assert_eq!(failure_delay(base, 1), Duration::from_secs(2));
+        assert_eq!(failure_delay(base, 3), Duration::from_secs(6));
+        assert_eq!(failure_delay(base, 5), Duration::from_secs(10));
+        // Capped at five failures' worth.
+        assert_eq!(failure_delay(base, 6), Duration::from_secs(10));
+        assert_eq!(failure_delay(base, 99), Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_second_failure_waits_longer_than_the_first() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Failed("no".to_string()),
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Failed("no".to_string()),
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness.type_and_submit("wrong").await;
+        harness.advance(Duration::from_secs(2));
+        harness.send(Message::FailureDelayElapsed).await;
+        harness.type_and_submit("wrong again").await;
+
+        assert_eq!(harness.reveal.state, State::Delaying);
+        assert_eq!(harness.reveal.failures, 2);
+        // Four seconds, not two: still delaying after the first two.
+        harness.advance(Duration::from_secs(2));
+        harness.send(Message::FailureDelayElapsed).await;
+        assert_eq!(harness.reveal.state, State::Delaying);
+    }
+
+    // ---- The greetd conversation's other shapes --------------------------
+
+    #[tokio::test]
+    async fn the_expired_password_chain_answers_four_prompts() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Info("You are required to change your password immediately".to_string()),
+                Step::Prompt {
+                    secret: true,
+                    text: "Current password:".to_string(),
+                },
+                Step::Prompt {
+                    secret: true,
+                    text: "New password:".to_string(),
+                },
+                Step::Prompt {
+                    secret: true,
+                    text: "Retype new password:".to_string(),
+                },
+                Step::Success,
+                Step::Success,
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        // 1: the original password. The info arrives as its answer and is
+        // acked without the user seeing a field.
+        harness.type_and_submit(PASSWORD).await;
+        assert_eq!(harness.reveal.state, State::Prompting);
+        assert_eq!(harness.reveal.prompt_text(), Some("Current password:"));
+
+        harness.type_and_submit(PASSWORD).await;
+        assert_eq!(harness.reveal.prompt_text(), Some("New password:"));
+
+        harness.type_and_submit("new one").await;
+        assert_eq!(harness.reveal.prompt_text(), Some("Retype new password:"));
+
+        harness.type_and_submit("new one").await;
+
+        assert_eq!(harness.reveal.state, State::Exiting);
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: true },
+                // The auto-ack for the info message: no password.
+                Call::Respond { secret: false },
+                Call::Respond { secret: true },
+                Call::Respond { secret: true },
+                Call::Respond { secret: true },
+                Call::StartSession {
+                    cmd: vec!["niri-session".to_string()],
+                    env: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_info_message_is_acked_without_a_password() {
+        // The fingerprint scenario: greetd answers `create_session` with an
+        // info message and then succeeds — no password field ever appears.
+        let mut harness = Harness::new(
+            vec![
+                Step::Info("Place your finger on the reader".to_string()),
+                Step::Success,
+                Step::Success,
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+
+        assert_eq!(harness.reveal.state, State::Exiting);
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: false },
+                Call::StartSession {
+                    cmd: vec!["niri-session".to_string()],
+                    env: Vec::new(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_message_is_shown_and_acked() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Error("Account expired".to_string()),
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness.type_and_submit(PASSWORD).await;
+
+        assert_eq!(harness.reveal.message.as_deref(), Some("Account expired"));
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: true },
+                Call::Respond { secret: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_greetd_error_shows_its_message_and_returns_to_selecting() {
+        let mut harness = Harness::new(
+            vec![Step::Unavailable("failed to create session".to_string())],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+
+        assert_eq!(harness.reveal.state, State::Selecting);
+        assert_eq!(
+            harness.reveal.message.as_deref(),
+            Some("failed to create session")
+        );
+        assert!(harness.reveal.password.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_returns_to_selecting_rather_than_the_prompt() {
+        // greetd's session is gone by then, so the only way forward is a
+        // fresh `create_session` — which only `Selecting` leads to.
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Success,
+                Step::Unavailable("failed to start session".to_string()),
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness.type_and_submit(PASSWORD).await;
+
+        assert_eq!(harness.reveal.state, State::Selecting);
+        assert_eq!(
+            harness.reveal.message.as_deref(),
+            Some("failed to start session")
+        );
+        assert!(!harness.effects.iter().any(|effect| effect == "Exit"));
+    }
+
+    // ---- Cancelling and the races ----------------------------------------
+
+    #[tokio::test]
+    async fn escape_while_authenticating_cancels_and_the_late_step_is_ignored() {
+        let mut harness = Harness::new(
+            vec![Step::Prompt {
+                secret: true,
+                text: "Password:".to_string(),
+            }],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness
+            .send(Message::Changed(Password::new(PASSWORD.to_string())))
+            .await;
+        // Submit without letting the harness deliver the answer, so the
+        // response is still "in flight" when Escape arrives.
+        let effect = harness.reveal.update(Message::Submitted, harness.now);
+        assert!(matches!(effect, Effect::Respond(Some(_))));
+        assert_eq!(harness.reveal.state, State::Authenticating);
+
+        let effect = harness.reveal.update(Message::Dismissed, harness.now);
+        assert!(matches!(effect, Effect::Cancel));
+        assert_eq!(harness.reveal.state, State::Cancelling);
+
+        // The in-flight response now lands. It must be dropped, and the
+        // machine must go to rest — never to `Starting`, whatever it says.
+        let effect = harness
+            .reveal
+            .update(Message::Step(Step::Success), harness.now);
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(harness.reveal.state, State::Idle);
+        assert!(harness.reveal.password.is_empty());
+        assert!(harness.reveal.username.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_idle_timeout_during_prompting_cancels_the_session() {
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Success, // the cancel's own reply
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness
+            .send(Message::Changed(Password::new(PASSWORD.to_string())))
+            .await;
+
+        harness.advance(IDLE_TIMEOUT);
+        harness.send(Message::Tick).await;
+
+        assert_eq!(harness.reveal.state, State::Idle);
+        assert!(harness.reveal.password.is_empty());
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::CancelSession,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn typing_pushes_the_idle_timeout_back() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.choose_first_user().await;
+
+        harness.advance(IDLE_TIMEOUT - TICK);
+        harness
+            .send(Message::Changed(Password::new("h".to_string())))
+            .await;
+        harness.advance(TICK);
+        harness.send(Message::Tick).await;
+
+        assert_eq!(harness.reveal.state, State::Prompting);
+    }
+
+    #[tokio::test]
+    async fn submitting_while_authenticating_is_a_no_op() {
+        let mut harness = Harness::new(
+            vec![Step::Prompt {
+                secret: true,
+                text: "Password:".to_string(),
+            }],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness
+            .send(Message::Changed(Password::new(PASSWORD.to_string())))
+            .await;
+        let _ = harness.reveal.update(Message::Submitted, harness.now);
+
+        let effect = harness.reveal.update(Message::Submitted, harness.now);
+
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(harness.reveal.state, State::Authenticating);
+        assert_eq!(
+            harness.calls(),
+            vec![Call::CreateSession("jordan".to_string())],
+            "a second Enter sent a second response"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_step_arriving_at_rest_is_ignored() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+
+        let effect = harness
+            .reveal
+            .update(Message::Step(Step::Success), harness.now);
+
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(harness.reveal.state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn any_key_wakes_the_surface_but_escape_does_not() {
+        for (name, message) in [
+            ("Woke", Message::Woke),
+            ("Tab", Message::FocusMoved(focus::Move::Next)),
+            ("Enter", Message::Submitted),
+        ] {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            harness.send(message).await;
+            assert_eq!(
+                harness.reveal.state,
+                State::Selecting,
+                "{name} did not reveal the tiles"
+            );
+        }
+
+        // Escape at rest is not a wake — and emphatically not an exit.
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        let effect = harness.reveal.update(Message::Dismissed, harness.now);
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(harness.reveal.state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn escape_at_the_tile_list_returns_to_rest() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.send(Message::Woke).await;
+        assert!(harness.reveal.is_awake());
+
+        harness.send(Message::Dismissed).await;
+
+        assert_eq!(harness.reveal.state, State::Idle);
+        assert!(!harness.reveal.is_awake());
+    }
+
+    // ---- The exit-edge invariant -----------------------------------------
+
+    /// **The exit-code invariant, as an executable assertion** (mirrors
+    /// saola-lockscreen's `unlock_is_produced_by_exactly_one_state_and_message`).
+    ///
+    /// Walks the whole cross product of states × messages and asserts that
+    /// exactly one pair produces [`Effect::Exit`]: `Starting` +
+    /// `Step(Success)`. Any new arm that reaches the exit edge fails here.
+    #[tokio::test]
+    async fn exit_is_produced_by_exactly_one_state_and_message() {
+        let mut exiting = Vec::new();
+
+        for state in every_state() {
+            for (name, message) in every_message() {
+                let mut harness = Harness::new(password_ok(), &["jordan"]);
+                drive_to(&mut harness, state).await;
+                assert_eq!(
+                    harness.reveal.state, state,
+                    "test setup did not reach {state:?}"
+                );
+
+                if matches!(harness.reveal.update(message, harness.now), Effect::Exit) {
+                    exiting.push(format!("{state:?} + {name}"));
+                }
+            }
+        }
+
+        assert_eq!(
+            exiting,
+            vec!["Starting + Step(Success)".to_string()],
+            "the set of (state, message) pairs that exit changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_state_and_message_pair_panics() {
+        for state in every_state() {
+            for (_, message) in every_message() {
+                let mut harness = Harness::new(password_ok(), &["jordan"]);
+                drive_to(&mut harness, state).await;
+                let _ = harness.reveal.update(message, harness.now);
+                // Reaching here at all is the assertion; the state must
+                // still be one this machine knows.
+                assert!(every_state().contains(&harness.reveal.state));
+            }
+        }
+    }
+
+    fn every_state() -> Vec<State> {
+        vec![
+            State::Idle,
+            State::Selecting,
+            State::Creating,
+            State::Prompting,
+            State::Authenticating,
+            State::Delaying,
+            State::Cancelling,
+            State::Starting,
+            State::Exiting,
+        ]
+    }
+
+    fn every_message() -> Vec<(&'static str, Message)> {
+        vec![
+            ("Woke", Message::Woke),
+            ("Dismissed", Message::Dismissed),
+            ("Tick", Message::Tick),
+            ("FailureDelayElapsed", Message::FailureDelayElapsed),
+            ("TileFocused", Message::TileFocused(0)),
+            ("TileChosen(User)", Message::TileChosen(Choice::User(0))),
+            (
+                "TileChosen(NotListed)",
+                Message::TileChosen(Choice::NotListed),
+            ),
+            (
+                "UsernameChanged",
+                Message::UsernameChanged("jordan".to_string()),
+            ),
+            (
+                "Changed",
+                Message::Changed(Password::new(PASSWORD.to_string())),
+            ),
+            ("Submitted", Message::Submitted),
+            ("SessionChosen", Message::SessionChosen(0)),
+            ("FocusMoved", Message::FocusMoved(focus::Move::Next)),
+            ("Step(Success)", Message::Step(Step::Success)),
+            (
+                "Step(Prompt)",
+                Message::Step(Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                }),
+            ),
+            ("Step(Info)", Message::Step(Step::Info("i".to_string()))),
+            ("Step(Error)", Message::Step(Step::Error("e".to_string()))),
+            ("Step(Failed)", Message::Step(Step::Failed("f".to_string()))),
+            (
+                "Step(Unavailable)",
+                Message::Step(Step::Unavailable("u".to_string())),
+            ),
+        ]
+    }
+
+    /// Drives a fresh harness into `state` without using the message under
+    /// test, so the cross-product sweeps above start from a real machine
+    /// rather than a hand-built one.
+    async fn drive_to(harness: &mut Harness, state: State) {
+        match state {
+            State::Idle => {}
+            State::Selecting => harness.send(Message::Woke).await,
+            State::Creating => {
+                harness.send(Message::Woke).await;
+                // Take the effect without performing it: the create is now
+                // in flight for as long as the test wants.
+                harness.reveal.username = Some("jordan".to_string());
+                harness.reveal.state = State::Creating;
+            }
+            State::Prompting => harness.choose_first_user().await,
+            State::Authenticating => {
+                harness.choose_first_user().await;
+                harness
+                    .send(Message::Changed(Password::new(PASSWORD.to_string())))
+                    .await;
+                let _ = harness.reveal.update(Message::Submitted, harness.now);
+            }
+            State::Delaying => {
+                harness.choose_first_user().await;
+                harness
+                    .send(Message::Changed(Password::new(PASSWORD.to_string())))
+                    .await;
+                let _ = harness.reveal.update(Message::Submitted, harness.now);
+                let _ = harness
+                    .reveal
+                    .update(Message::Step(Step::Failed("no".to_string())), harness.now);
+            }
+            State::Cancelling => {
+                harness.choose_first_user().await;
+                let _ = harness.reveal.update(Message::Dismissed, harness.now);
+            }
+            State::Starting => {
+                harness.choose_first_user().await;
+                harness
+                    .send(Message::Changed(Password::new(PASSWORD.to_string())))
+                    .await;
+                let _ = harness.reveal.update(Message::Submitted, harness.now);
+                let _ = harness
+                    .reveal
+                    .update(Message::Step(Step::Success), harness.now);
+            }
+            State::Exiting => {
+                harness.choose_first_user().await;
+                harness
+                    .send(Message::Changed(Password::new(PASSWORD.to_string())))
+                    .await;
+                let _ = harness.reveal.update(Message::Submitted, harness.now);
+                let _ = harness
+                    .reveal
+                    .update(Message::Step(Step::Success), harness.now);
+                let _ = harness
+                    .reveal
+                    .update(Message::Step(Step::Success), harness.now);
+            }
+        }
+    }
+
+    // ---- Selection, preselection, "Not listed?" --------------------------
+
+    #[tokio::test]
+    async fn waking_preselects_the_last_user() {
+        let state = SavedState {
+            last_user: Some("morgan".to_string()),
+            ..SavedState::default()
+        };
+        let mut harness = Harness::with_config(
+            password_ok(),
+            &["jordan", "morgan"],
+            GreeterConfig::default(),
+            state,
+        );
+
+        harness.send(Message::Woke).await;
+
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(1));
+        harness.send(Message::Submitted).await;
+        assert_eq!(harness.calls(), vec![Call::CreateSession("morgan".into())]);
+    }
+
+    #[tokio::test]
+    async fn waking_with_an_unknown_last_user_falls_back_to_the_first_tile() {
+        let state = SavedState {
+            last_user: Some("nobody".to_string()),
+            ..SavedState::default()
+        };
+        let mut harness = Harness::with_config(
+            password_ok(),
+            &["jordan", "morgan"],
+            GreeterConfig::default(),
+            state,
+        );
+
+        harness.send(Message::Woke).await;
+
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(0));
+    }
+
+    #[tokio::test]
+    async fn not_listed_opens_a_username_field_that_creates_a_session() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.send(Message::Woke).await;
+
+        harness.send(Message::TileChosen(Choice::NotListed)).await;
+        assert!(harness.reveal.username_field_open);
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Field);
+
+        harness
+            .send(Message::UsernameChanged("  morgan  ".to_string()))
+            .await;
+        harness.send(Message::Submitted).await;
+
+        assert_eq!(harness.calls(), vec![Call::CreateSession("morgan".into())]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_username_never_reaches_greetd() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.send(Message::Woke).await;
+        harness.send(Message::TileChosen(Choice::NotListed)).await;
+
+        harness
+            .send(Message::UsernameChanged("   ".to_string()))
+            .await;
+        harness.send(Message::Submitted).await;
+
+        assert_eq!(harness.reveal.state, State::Selecting);
+        assert!(harness.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_tiles_the_username_field_opens_straight_away() {
+        let config = GreeterConfig {
+            show_user_list: false,
+            ..GreeterConfig::default()
+        };
+        let mut harness =
+            Harness::with_config(password_ok(), &["jordan"], config, SavedState::default());
+
+        let effect = harness.reveal.update(Message::Woke, harness.now);
+
+        assert!(harness.reveal.username_field_open);
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Field);
+        assert!(matches!(effect, Effect::Focus(_)));
+    }
+
+    #[tokio::test]
+    async fn tab_walks_the_tiles_while_selecting() {
+        let mut harness = Harness::new(password_ok(), &["jordan", "morgan"]);
+        harness.send(Message::Woke).await;
+
+        harness.send(Message::FocusMoved(focus::Move::Next)).await;
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(1));
+        harness.send(Message::FocusMoved(focus::Move::Next)).await;
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::NotListed);
+        harness.send(Message::FocusMoved(focus::Move::Next)).await;
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(0));
+    }
+
+    #[tokio::test]
+    async fn a_hovered_tile_takes_the_focus_ring() {
+        let mut harness = Harness::new(password_ok(), &["jordan", "morgan"]);
+        harness.send(Message::Woke).await;
+
+        harness.send(Message::TileFocused(1)).await;
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(1));
+
+        // Out of range — the roster shrank, or the message is stale.
+        harness.send(Message::TileFocused(9)).await;
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(1));
+    }
+
+    // ---- The session-failed banner ---------------------------------------
+
+    #[test]
+    fn the_session_failed_banner_only_shows_inside_the_window() {
+        let started = SavedState {
+            last_session_started_at: Some(1_000),
+            ..SavedState::default()
+        };
+        assert!(session_failed(&started, 1_010));
+        assert!(session_failed(&started, 1_000));
+        assert!(!session_failed(
+            &started,
+            1_000 + SESSION_FAILED_WINDOW_SECS
+        ));
+        // A clock that went backwards must not light the banner either.
+        assert!(!session_failed(&started, 900));
+        assert!(!session_failed(&SavedState::default(), 1_010));
+    }
+
+    // ---- Subscription ----------------------------------------------------
+
+    #[tokio::test]
+    async fn the_idle_tick_runs_only_where_it_can_fire() {
+        for state in every_state() {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            drive_to(&mut harness, state).await;
+            let expected = matches!(
+                state,
+                State::Selecting | State::Creating | State::Prompting | State::Authenticating
+            );
+            assert_eq!(
+                harness.reveal.ticks(),
+                expected,
+                "{state:?} armed the wrong idle tick"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_failure_delay_tick_runs_only_while_delaying() {
+        for state in every_state() {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            drive_to(&mut harness, state).await;
+            assert_eq!(
+                harness.reveal.counts_down(),
+                state == State::Delaying,
+                "{state:?} armed the wrong failure-delay tick"
+            );
+        }
+    }
+
+    // ---- Input routing ---------------------------------------------------
+
+    #[test]
+    fn events_route_to_the_right_messages() {
+        use iced::keyboard::{key::Named, Event as Keyboard, Key, Location, Modifiers};
+
+        let key = |key: Key, modifiers: Modifiers| {
+            iced::Event::Keyboard(Keyboard::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: iced::keyboard::key::Physical::Unidentified(
+                    iced::keyboard::key::NativeCode::Unidentified,
+                ),
+                location: Location::Standard,
+                modifiers,
+                text: None,
+                repeat: false,
+            })
+        };
+        let plain = |k: Key| key(k, Modifiers::default());
+
+        assert!(matches!(
+            event_to_message(&plain(Key::Named(Named::Escape))),
+            Some(Message::Dismissed)
+        ));
+        assert!(matches!(
+            event_to_message(&plain(Key::Named(Named::Enter))),
+            Some(Message::Submitted)
+        ));
+        assert!(matches!(
+            event_to_message(&plain(Key::Named(Named::Tab))),
+            Some(Message::FocusMoved(focus::Move::Next))
+        ));
+        assert!(matches!(
+            event_to_message(&key(Key::Named(Named::Tab), Modifiers::SHIFT)),
+            Some(Message::FocusMoved(focus::Move::Previous))
+        ));
+        assert!(matches!(
+            event_to_message(&plain(Key::Named(Named::ArrowLeft))),
+            Some(Message::FocusMoved(focus::Move::Left))
+        ));
+        assert!(matches!(
+            event_to_message(&plain(Key::Character("h".into()))),
+            Some(Message::Woke)
+        ));
+        assert!(matches!(
+            event_to_message(&iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left
+            ))),
+            Some(Message::Woke)
+        ));
+        // Motion must not wake the greeter: a nudged desk would light the
+        // screen all night.
+        assert!(
+            event_to_message(&iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: iced::Point::ORIGIN
+            }))
+            .is_none()
+        );
+    }
+
+    /// `Woke` must never carry the key that produced it — PLAN.md's
+    /// security invariants, and the reason the reveal never seeds the
+    /// password from the waking keystroke.
+    #[test]
+    fn the_wake_message_carries_no_key_content() {
+        use iced::keyboard::{Event as Keyboard, Key, Location, Modifiers};
+
+        let event = iced::Event::Keyboard(Keyboard::KeyPressed {
+            key: Key::Character("s".into()),
+            modified_key: Key::Character("s".into()),
+            physical_key: iced::keyboard::key::Physical::Unidentified(
+                iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: Location::Standard,
+            modifiers: Modifiers::default(),
+            text: Some("s".into()),
+            repeat: false,
+        });
+
+        let message = event_to_message(&event);
+        assert_eq!(format!("{message:?}"), "Some(Woke)");
+    }
+
+    // ---- Message hygiene -------------------------------------------------
+
+    #[test]
+    fn message_debug_redacts_the_password() {
+        let rendered = format!(
+            "{:?}",
+            Message::Changed(Password::new(PASSWORD.to_string()))
+        );
+        assert_eq!(rendered, "Changed(<redacted>)");
+        assert!(!rendered.contains(PASSWORD));
+    }
+
+    #[test]
+    fn effect_debug_redacts_the_password() {
+        let rendered = format!(
+            "{:?}",
+            Effect::Respond(Some(Password::new(PASSWORD.to_string())))
+        );
+        assert!(!rendered.contains(PASSWORD), "{rendered}");
+        assert!(rendered.contains("redacted"));
+        assert_eq!(format!("{:?}", Effect::Respond(None)), "Respond(None)");
+    }
+}

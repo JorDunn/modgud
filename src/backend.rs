@@ -35,15 +35,12 @@ use zeroize::Zeroizing;
 /// `Password` that goes out of scope wipes itself with no explicit call.
 /// Deliberately does **not** derive `Debug` — see the hand-written impl.
 ///
-/// Not constructed anywhere in this stage's non-test build: Stage 5's
-/// reveal machine is the first production caller (the password field's
-/// `Changed`/`Submitted` messages). Kept and unit-tested now rather than
-/// deleted and re-added, matching this crate's `Backend`/`Step` items below.
-#[allow(dead_code)] // Stage 5: reveal machine constructs Password values
+/// Constructed by `modules::reveal`'s answer field (one per keystroke,
+/// each replacement zeroizing the last) and consumed by
+/// [`Backend::respond`].
 #[derive(Clone)]
 pub struct Password(Zeroizing<String>);
 
-#[allow(dead_code)] // Stage 5: reveal machine calls new/is_empty/expose
 impl Password {
     /// Wraps a freshly-typed value. The `String` is *moved* in, so its
     /// allocation becomes this `Password`'s and is covered by the zeroing
@@ -63,6 +60,16 @@ impl Password {
     /// reads as a deliberate act. Nothing else in this crate may read a
     /// password back out.
     pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// What the answer field renders. A second accessor rather than a wider
+    /// [`Self::expose`] (Stage 2's handoff asked for exactly this, using
+    /// saola-lockscreen's name): the two call sites have different
+    /// justifications — one writes the bytes to greetd's socket, the other
+    /// hands them to a `text_input` that draws them masked — and keeping
+    /// them separate keeps `grep` honest about which is which.
+    pub(crate) fn displayable(&self) -> &str {
         &self.0
     }
 }
@@ -103,9 +110,9 @@ impl PartialEq for Password {
 /// from greetd, never from the user's keystrokes, so deriving `Debug` is
 /// safe and the state machine's messages can be logged.
 ///
-/// Not matched on anywhere in this stage's non-test build — Stage 5's
-/// reveal machine is the first production consumer.
-#[allow(dead_code)] // Stage 5: reveal machine matches on every Step variant
+/// `modules::reveal`'s state machine is the only consumer: every variant is
+/// matched in `Reveal::update`, and `main.rs` routes each reply back to it
+/// as `reveal::Message::Step`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// `auth_message` of type `visible` or `secret` — a question to put to
@@ -133,7 +140,6 @@ pub enum Step {
 
 /// The future a [`Backend`] method hands back. Boxed and dynamically
 /// dispatched so `Backend` stays dyn-compatible — see the module docs.
-#[allow(dead_code)] // Stage 5: return type of every Backend call reveal.rs makes
 pub type StepFuture = Pin<Box<dyn Future<Output = Step> + Send + 'static>>;
 
 // ---------------------------------------------------------------------------
@@ -151,13 +157,9 @@ pub type StepFuture = Pin<Box<dyn Future<Output = Step> + Send + 'static>>;
 /// keeps "exactly one request in flight" true even when the state machine
 /// fires a `cancel_session` while a `respond` is still awaiting its reply.
 ///
-/// `main.rs`'s `Greeter::boot` (Stage 3) constructs an `Arc<dyn Backend>`
-/// from `GreetdBackend::connect`, but nothing calls a `Backend` method
-/// through it yet — Stage 5's reveal machine is the first caller, so
-/// rustc's dead-code analysis considers every method below (and therefore
-/// `GreetdBackend`'s whole conversation path in `greetd.rs`) unreachable
-/// until then.
-#[allow(dead_code)] // Stage 5: reveal machine calls these through Arc<dyn Backend>
+/// `main.rs`'s `Greeter::boot` constructs an `Arc<dyn Backend>` from
+/// `GreetdBackend::connect`; `Greeter::converse` is the only place a method
+/// below is ever called, and it is reached only from a `reveal::Effect`.
 pub trait Backend: Send + Sync + 'static {
     /// Start a login attempt for `username`. **Must not block** — this is
     /// called from inside iced's `update`, on the UI thread.

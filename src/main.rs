@@ -24,17 +24,15 @@
 //! **What `boot()` does with a connect failure.** `GreetdBackend::connect`
 //! can fail (no `$GREETD_SOCK`, nothing listening — the common case outside
 //! a real greetd session, e.g. this crate's own `cargo test`/nested-niri
-//! dev loop before `fake-greetd` is started). Stage 5's reveal machine is
-//! the eventual consumer of a *successful* connect (PLAN.md's Architecture:
-//! `Reveal` holds the `Arc<dyn Backend>`); this stage has nowhere to hand
-//! one yet, so [`Greeter::backend`] just remembers the `Result` and `view`
-//! renders the `Err` arm's message under the clock instead of leaving a
-//! silent blank screen. **This is not an error state that exits**: per
+//! dev loop before `fake-greetd` is started). [`Greeter::backend`]
+//! remembers the `Result`; `view` renders the `Err` arm's message under the
+//! clock instead of leaving a silent blank screen, and (since Stage 5) any
+//! `Backend` call attempted without one answers the reveal machine with
+//! `Step::Unavailable`. **This is not an error state that exits**: per
 //! `CLAUDE.md`'s exit-code invariant, `iced::exit()` is constructed in
-//! exactly one place — Stage 5's `Starting` state, after `Step::Success` —
-//! and this file has no such arm at all yet. A connect failure just sits on
-//! screen until the process is killed, the same as every other exit path
-//! this crate does not yet define.
+//! exactly one place — the `Effect::Exit` arm of [`Greeter::apply`], which
+//! the machine reaches only from `Starting` after `Step::Success`. A
+//! connect failure just sits on screen until the process is killed.
 //!
 //! **The window.** A plain `iced::application`, not a session-lock or
 //! layer-shell surface (PLAN.md's Architecture: "Plain iced 0.14 window,
@@ -64,24 +62,46 @@
 //! wallpaper's fallback — if `self.wallpaper` is `None`, or the image
 //! layer above it draws nothing, the ink shows through with no `if`/`else`
 //! needed here), the wallpaper image when loaded (`ContentFit::Cover`),
-//! the §7 "at rest" scrim (`ScrimKind::LockRest`), the centred clock/date
-//! column (`modules::clock`) plus the backend-error message when present,
-//! and the top-right battery cluster (`modules::battery`) with an empty
-//! `Space` reserved for Stage 6's power buttons.
+//! the §2 lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake`
+//! once the reveal machine is awake), the centred clock/date column
+//! (`modules::clock`) plus the reveal surface and the backend-error message
+//! when present, and the top-right battery cluster (`modules::battery`)
+//! with an empty `Space` reserved for Stage 6's power buttons.
 //!
 //! # Stage 4: user discovery, avatars, state file
 //!
 //! `boot()` now also reads `state_file::read` synchronously (one small file,
 //! not worth a `Task`) and kicks off `modules::users::discover` as a third
 //! parallel `Task`, following the same "one `Task`, one message, one field"
-//! shape `wallpaper`/`backend` already use. Neither `Greeter::users` nor
-//! `Greeter::state` has a reader yet — Stage 5's reveal machine is the tile
-//! view and the preselection logic, and Stage 7 wants `state` for the
-//! session-failed banner — so both fields carry narrow `#[allow(dead_code)]`
-//! attributes until then.
+//! shape `wallpaper`/`backend` already use.
+//!
+//! # Stage 5: the reveal machine, and the one exit
+//!
+//! `Greeter` gains one field, `reveal: modules::reveal::Reveal`, and with
+//! it the whole login flow. The roster and the state file's contents moved
+//! *into* that struct (they were `Greeter::users`/`Greeter::state` in Stage
+//! 4): `Reveal::update`'s signature is binding — `(&mut self, Message,
+//! Instant) -> Effect` — so everything a transition needs has to be
+//! reachable from `self`. Both Stage 4 `#[allow(dead_code)]` attributes are
+//! gone with them, as are every `// Stage 5:` allow in `backend.rs` and
+//! `greetd.rs`: [`Greeter::converse`] now calls `Backend` methods for real.
+//!
+//! **The effect boundary.** `modules::reveal` decides; this file acts.
+//! [`Greeter::apply`] is the only translation site, and its
+//! `Effect::Exit` arm is the only `iced::exit()` in the crate —
+//! `grep -n 'iced::exit' src/` should return exactly one line, forever. See
+//! that arm's comment and `modules::reveal`'s doc comment for the whole
+//! argument; the machine cannot reach iced's exit at all, by construction.
+//!
+//! **The message loop.** Every `Backend` call is a `Task::perform` whose
+//! output comes back as `Message::Reveal(reveal::Message::Step(..))`, so
+//! greetd's replies re-enter the machine through exactly one door. A call
+//! made with no connected backend answers with the same
+//! `Step::Unavailable(greetd::NOT_CONNECTED)` a dead socket would produce,
+//! rather than silently doing nothing.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::widget::{column, container, image, row, stack, text, Space};
 use iced::{window, Center, ContentFit, Element, Fill, Task};
@@ -89,11 +109,12 @@ use saola_theme::convert::{ui_font_regular, ColorExt};
 use saola_theme::style::container::{scrim, ScrimKind};
 use saola_theme::{style, to_iced_theme, Theme};
 
-use backend::Backend;
+use backend::{Backend, Step, StepFuture};
 use config::GreeterConfig;
 use greetd::GreetdBackend;
 use modules::battery::Battery;
 use modules::clock::Clock;
+use modules::reveal::{Effect, Reveal};
 use modules::users::Roster;
 
 mod backend;
@@ -176,30 +197,18 @@ struct Greeter {
     /// D-Bus itself).
     battery: Battery,
     /// `None` until `GreetdBackend::connect`'s `Task` resolves. `Ok` is
-    /// consumed by Stage 5's reveal state machine — nothing in this stage
-    /// calls any `Backend` method — so today `view` only reads the `Err`
-    /// arm, to surface a connect failure instead of a silent blank screen.
-    /// See this file's module doc comment for why that is not an exit
-    /// path.
+    /// what [`Greeter::converse`] runs every greetd round trip against;
+    /// `Err` is rendered under the clock, *and* answers any attempted call
+    /// with `Step::Unavailable`. See this file's module doc comment for why
+    /// a connect failure is not an exit path.
     backend: Option<Result<Arc<dyn Backend>, String>>,
-    /// The §7 tile roster. Starts empty (`Idle` needs no roster per this
-    /// stage's PLAN.md note) and is replaced wholesale when
-    /// `Message::UsersLoaded` delivers `modules::users::discover`'s result —
-    /// there is no partial-update path, the same "one Task, one message,
-    /// one field" shape `wallpaper`/`backend` already use. Nothing reads it
-    /// yet; Stage 5's tile view is the first consumer.
-    #[allow(dead_code)] // Stage 5: reveal machine renders tiles from this
-    users: Roster,
-    /// `state_file::read`'s result — `last-user`/`last-session`/
-    /// `last-session-started-at` from the previous boot, or every field
-    /// `None` on a fresh install (see `state_file.rs`'s resilience rules).
-    /// Read exactly once, here; nothing writes it back until Stage 7's
-    /// `Effect::RecordStart`. Nothing reads this field yet either — Stage
-    /// 5 wants `last_user` for tile preselection and Stage 7 wants
-    /// `last_session`/`last_session_started_at` for the session-failed
-    /// banner.
-    #[allow(dead_code)] // Stages 5/7: preselection and session-failed banner
-    state: state_file::State,
+    /// The reveal state machine — tiles, the greetd conversation, and the
+    /// one edge that ends this process (see `modules::reveal`'s doc
+    /// comment). It owns the roster and the state file's contents because
+    /// `Reveal::update`'s signature is binding (`(&mut self, Message,
+    /// Instant) -> Effect`), so everything a transition needs has to be
+    /// reachable from `self`.
+    reveal: Reveal,
 }
 
 impl Greeter {
@@ -245,6 +254,17 @@ impl Greeter {
             Message::UsersLoaded,
         );
 
+        // Two clocks, deliberately: `Instant` for every timeout in the
+        // reveal machine (immune to the wall clock jumping) and Unix
+        // seconds for the session-failed window, which compares against a
+        // timestamp written by a *previous* process. A clock this side of
+        // 1970 is not worth an error path — it just reads as "no recent
+        // session".
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let reveal = Reveal::new(&config, &state, Instant::now(), now_unix);
+
         let greeter = Greeter {
             theme: Theme::saola(),
             config,
@@ -253,8 +273,7 @@ impl Greeter {
             clock: Clock,
             battery: Battery::default(),
             backend: None,
-            users: Roster { users: Vec::new() },
-            state,
+            reveal,
         };
 
         (
@@ -311,9 +330,9 @@ impl Greeter {
                 Task::none()
             }
 
-            // See this file's module doc comment: the `Ok` arm is not
-            // consumed anywhere yet (Stage 5's job); `view` reads the `Err`
-            // arm to show a connect failure instead of a silent screen.
+            // See this file's module doc comment: `Ok` is what
+            // `converse` runs round trips against, `Err` is rendered under
+            // the clock and answers calls with `Step::Unavailable`.
             Message::BackendConnected(result) => {
                 self.backend = Some(result);
                 Task::none()
@@ -321,13 +340,100 @@ impl Greeter {
 
             // `modules::users::discover`'s `Task` resolved. No partial
             // update — the whole roster is replaced, same shape as
-            // `WallpaperLoaded`/`BackendConnected`. Nothing reads
-            // `self.users` yet (Stage 5's job); see that field's doc
-            // comment.
+            // `WallpaperLoaded`/`BackendConnected`.
             Message::UsersLoaded(roster) => {
-                self.users = roster;
+                self.reveal.set_users(roster);
                 Task::none()
             }
+
+            // The reveal flow. Every decision happens inside
+            // `modules::reveal`; this arm only turns the `Effect` it
+            // returns into the corresponding `iced::Task`.
+            //
+            // `Instant::now()` is read here, not inside the machine, so its
+            // idle timeout and failure delay stay testable with injected
+            // time (see that module's doc comment).
+            Message::Reveal(message) => {
+                let effect = self.reveal.update(message, Instant::now());
+                self.apply(effect)
+            }
+        }
+    }
+
+    /// The **only** place in this crate that turns a `reveal::Effect` into
+    /// work — and, in its `Effect::Exit` arm, the only place that calls
+    /// `iced::exit()`.
+    fn apply(&mut self, effect: Effect) -> Task<Message> {
+        match effect {
+            Effect::None => Task::none(),
+
+            // Hand iced's own keyboard focus to a field. The reveal
+            // machine's focus *ring* is its own state (`modules::focus`);
+            // this is the other half — without it a `text_input` receives
+            // no keystrokes.
+            Effect::Focus(id) => iced::widget::operation::focus(id),
+
+            Effect::CreateSession(username) => {
+                self.converse(move |backend| backend.create_session(username))
+            }
+
+            // Never cancelled once started: a dropped `respond` future
+            // frees its copy of the password unzeroed (Stage 2's handoff).
+            // `Task::perform` does not cancel, and nothing here does
+            // either — a stale reply is dropped by the state machine, not
+            // by killing the future.
+            Effect::Respond(response) => self.converse(move |backend| backend.respond(response)),
+
+            Effect::Cancel => self.converse(|backend| backend.cancel_session()),
+
+            Effect::Start { username, cmd, env } => {
+                // TODO(stage 7): write the state file here, *before* the
+                // handoff — `state_file::write(&self.config.state_dir,
+                // &State { last_user: Some(username), .. })` — so a start
+                // that never completes still leaves the timestamp the next
+                // boot's session-failed banner reads. PLAN.md's Stage 7
+                // owns both this write and the `env` contents.
+                let _ = username;
+                self.converse(move |backend| backend.start_session(cmd, env))
+            }
+
+            // ==================================================
+            //  THE exit edge, and the whole of this crate's
+            //  exit-0 surface.
+            //
+            //  greetd accepted `start_session`: the real session
+            //  starts as soon as this process is gone, so ending
+            //  the run loop with `Ok(())` — which becomes process
+            //  exit 0 — is now a truthful statement. Every other
+            //  way out of this binary is non-zero, and
+            //  `modules::reveal`'s
+            //  `exit_is_produced_by_exactly_one_state_and_message`
+            //  test asserts that `Effect::Exit` has exactly one
+            //  producer.
+            // ==================================================
+            Effect::Exit => iced::exit(),
+        }
+    }
+
+    /// Runs one greetd round trip and routes its reply back into the state
+    /// machine as `reveal::Message::Step`.
+    ///
+    /// With no connected backend — `$GREETD_SOCK` unset, or the connect
+    /// task still in flight — the machine is told the same thing
+    /// `greetd.rs` would have told it, so "no socket" and "socket died"
+    /// take the identical path through the state machine instead of one of
+    /// them silently doing nothing.
+    fn converse<F>(&self, call: F) -> Task<Message>
+    where
+        F: FnOnce(&Arc<dyn Backend>) -> StepFuture,
+    {
+        match &self.backend {
+            Some(Ok(backend)) => Task::perform(call(backend), |step| {
+                Message::Reveal(modules::reveal::Message::Step(step))
+            }),
+            _ => Task::done(Message::Reveal(modules::reveal::Message::Step(
+                Step::Unavailable(greetd::NOT_CONNECTED.to_string()),
+            ))),
         }
     }
 
@@ -346,10 +452,17 @@ impl Greeter {
             .align_x(Center)
             .spacing(self.theme.sizes.popover_padding);
 
-        // A connect failure has nowhere else to go yet (Stage 5 owns the
-        // real prompt/message surface) — surfaced here so `$GREETD_SOCK`
-        // being unset or unreachable doesn't look like a hung, blank
-        // screen during this stage's nested-niri testing.
+        // The awake surface: tiles, the chosen account, greetd's question
+        // and the message line. Nothing at rest — §7 shows the clock and
+        // date and nothing else until the first key or click.
+        if self.reveal.is_awake() {
+            content = content.push(self.reveal.view(&self.theme).map(Message::Reveal));
+        }
+
+        // A connect failure that the reveal machine has not turned into a
+        // message of its own yet (it only learns about the socket when it
+        // first tries to use it), surfaced so `$GREETD_SOCK` being unset
+        // does not look like a hung, blank screen.
         if let Some(Err(failure)) = &self.backend {
             content = content.push(
                 text(failure.clone())
@@ -374,14 +487,19 @@ impl Greeter {
                     .content_fit(ContentFit::Cover),
             );
         }
-        // §7's "at rest" scrim sits over the wallpaper unconditionally in
-        // this stage — there is no reveal machine yet to switch it to
-        // `LockAwake` (Stage 5's job).
+        // §2's two lock/greeter scrims: the `LockRest` gradient at rest
+        // (nearly clear where the clock sits), the flat `LockAwake` once
+        // anything is asked of the user.
+        let scrim_kind = if self.reveal.is_awake() {
+            ScrimKind::LockAwake
+        } else {
+            ScrimKind::LockRest
+        };
         layers = layers.push(
             container(Space::new().width(Fill).height(Fill))
                 .width(Fill)
                 .height(Fill)
-                .style(scrim(&self.theme, ScrimKind::LockRest)),
+                .style(scrim(&self.theme, scrim_kind)),
         );
         layers = layers.push(centred);
 
@@ -407,31 +525,48 @@ impl Greeter {
         layers.into()
     }
 
-    /// Three things, always: the clock's minute-aligned tick, the
-    /// battery's D-Bus feed, and — only while the warm-up burst is armed —
-    /// the post-wallpaper-load redraw ticks. No input listener yet (Stage
-    /// 5's reveal machine adds the click/keypress wake-up).
+    /// Five things:
+    ///
+    /// 1. The clock's minute-aligned tick — a greeter always shows the
+    ///    time.
+    /// 2. The battery's D-Bus feed.
+    /// 3. The wallpaper's post-load warm-up burst, armed for about a
+    ///    second after `Message::WallpaperLoaded` and `none` otherwise.
+    /// 4. The reveal machine's own timer — the idle-timeout tick while
+    ///    awake, the failure countdown while delaying, and `none` at rest
+    ///    (see `modules::reveal::Reveal::subscription`), so an untouched
+    ///    greeter still wakes only once a minute.
+    /// 5. The wake listener: any click, tap or keypress, in any state.
+    ///    `_status` is deliberately ignored — iced's `text_input`
+    ///    *captures* Escape without publishing a message of its own, so a
+    ///    listener that skipped captured events would never see the Escape
+    ///    that dismisses the prompt.
     fn subscription(&self) -> iced::Subscription<Message> {
         let warmup = if self.wallpaper_warmup > 0 {
             iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperWarmed)
         } else {
             iced::Subscription::none()
         };
+        let input = iced::event::listen_with(|event, _status, _window| {
+            modules::reveal::event_to_message(&event)
+        });
         iced::Subscription::batch([
             self.clock.subscription().map(Message::Clock),
             self.battery.subscription().map(Message::Battery),
             warmup,
+            self.reveal.subscription().map(Message::Reveal),
+            input.map(Message::Reveal),
         ])
     }
 }
 
 /// The greeter's top-level message enum. `Debug` is **hand-written** rather
-/// than derived: `Password` does not exist as a `Message` payload until
-/// Stage 5, but the habit starts here so a later variant carrying one
-/// cannot silently gain a derived, unredacted `Debug` by accident (the same
+/// than derived: `Message::Reveal` can carry a `Password`, so a derived
+/// impl would put the user's password into the journal one keystroke at a
+/// time — iced formats messages in its own tracing (the same
 /// reasoning saola-lockscreen's `Message` and this crate's own
 /// `backend::Password` give for their hand-written impls). Nothing carried
-/// by any variant below is a secret today: `WallpaperLoaded` only ever
+/// by any variant below except `Reveal` is a secret: `WallpaperLoaded` only ever
 /// carries image data (and `image::Handle` doesn't derive `Debug` in iced
 /// 0.14 regardless — see saola-lockscreen's `main.rs` for that compile-time
 /// detail), and `BackendConnected`'s `Err` arm is greetd's own already
@@ -458,6 +593,11 @@ enum Message {
     /// `modules/users.rs`'s doc comment on why `Avatar` has no `Debug` at
     /// all.
     UsersLoaded(Roster),
+    /// The reveal flow's own message (`modules::reveal::Message`). **This
+    /// is the variant that can carry a password**, which is why the `Debug`
+    /// impl below delegates to that enum's own redacting one rather than
+    /// deriving anything.
+    Reveal(modules::reveal::Message),
 }
 
 impl std::fmt::Debug for Message {
@@ -474,6 +614,10 @@ impl std::fmt::Debug for Message {
             Message::BackendConnected(Ok(_)) => f.write_str("BackendConnected(Ok(..))"),
             Message::BackendConnected(Err(err)) => write!(f, "BackendConnected(Err({err:?}))"),
             Message::UsersLoaded(roster) => write!(f, "UsersLoaded({roster:?})"),
+            // Delegates to `reveal::Message`'s hand-written, redacting
+            // `Debug` — see that impl. Two layers, so neither one alone is
+            // load-bearing for keeping a password out of the journal.
+            Message::Reveal(message) => write!(f, "Reveal({message:?})"),
         }
     }
 }

@@ -287,6 +287,14 @@ fn read_hide_users(body: Option<&KdlDocument>) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    // `unwrap`/`expect` are banned on this crate's runtime paths
+    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
+    // A test is not a runtime path: a failed `expect` here is how a test
+    // reports a broken fixture, and rewriting each one as a match would
+    // make the failures harder to read, not the greeter safer.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
 
     /// An absent file (represented here as an empty document, which is

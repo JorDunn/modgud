@@ -67,24 +67,20 @@ use crate::backend::{Backend, Password, Step, StepFuture};
 /// Shown when the socket has already been taken out of service by an
 /// earlier transport error, or was never there.
 ///
-/// Not reachable in this stage's non-test build: `round_trip` (the only
-/// caller) is only ever reached through a `Backend` method, and nothing
-/// calls one yet — see `backend.rs`'s `Backend` trait doc comment. Named in
-/// Stage 2's own handoff as user-facing copy Stage 5 renders directly.
-#[allow(dead_code)] // Stage 5: rendered directly from Step::Unavailable
-const NOT_CONNECTED: &str = "The login service is no longer reachable. Restart the greeter.";
+/// `pub(crate)` since Stage 5: `main.rs` renders the same sentence when the
+/// reveal machine asks for a `Backend` call and there is no connected
+/// backend to make it with, so the two paths cannot drift apart.
+pub(crate) const NOT_CONNECTED: &str =
+    "The login service is no longer reachable. Restart the greeter.";
 
 /// Shown when a read or write against the socket fails. Deliberately free of
 /// the error's payload — see the logging note in the module docs.
-#[allow(dead_code)] // Stage 5: rendered directly from Step::Unavailable
 const TRANSPORT_FAILED: &str = "Lost contact with the login service.";
 
 /// The greetd conversation, over the real socket.
 pub struct GreetdBackend {
     /// `None` once a transport error has retired the stream. Not read
-    /// outside `round_trip`, which is unreachable until Stage 5 calls a
-    /// `Backend` method (see the module doc comment's dead-code note).
-    #[allow(dead_code)] // Stage 5: read by round_trip once Backend is called
+    /// outside `round_trip`, which every `Backend` method goes through.
     socket: Arc<Mutex<Option<UnixStream>>>,
 }
 
@@ -138,7 +134,6 @@ fn socket_path(var: Option<OsString>) -> Result<PathBuf, String> {
 
 /// The request's variant name — the only part of a request that may be
 /// logged.
-#[allow(dead_code)] // Stage 5: called by round_trip, live once Backend is called
 fn variant_name(request: &Request) -> &'static str {
     match request {
         Request::CreateSession { .. } => "create_session",
@@ -148,13 +143,11 @@ fn variant_name(request: &Request) -> &'static str {
     }
 }
 
-#[allow(dead_code)] // Stage 5: called by round_trip, live once Backend is called
 fn log_request(name: &str) {
     eprintln!("greetd: {name}");
 }
 
 /// The codec error's variant, with no payload.
-#[allow(dead_code)] // Stage 5: called by round_trip, live once Backend is called
 fn error_kind(err: &greetd_ipc::codec::Error) -> &'static str {
     match err {
         greetd_ipc::codec::Error::Serialization(_) => "serialization error",
@@ -164,7 +157,6 @@ fn error_kind(err: &greetd_ipc::codec::Error) -> &'static str {
 }
 
 /// Maps one greetd response onto a [`Step`].
-#[allow(dead_code)] // Stage 5: called by round_trip, live once Backend is called
 fn map_response(response: Response) -> Step {
     match response {
         Response::AuthMessage {
@@ -201,7 +193,6 @@ fn map_response(response: Response) -> Step {
 
 /// Writes one request, reads one response, maps it — holding the mutex
 /// across the pair.
-#[allow(dead_code)] // Stage 5: called by every Backend method, live once called
 async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) -> Step {
     let name = variant_name(&request);
 
@@ -272,7 +263,6 @@ impl GreetdBackend {
     /// Hands back a future that performs one round trip. Nothing happens
     /// until it is polled — `Backend`'s methods are called from inside
     /// iced's synchronous `update` and must not block it.
-    #[allow(dead_code)] // Stage 5: called by every Backend method, live once called
     fn request(&self, request: Request) -> StepFuture {
         let socket = Arc::clone(&self.socket);
         Box::pin(async move { round_trip(&socket, request).await })
@@ -285,6 +275,14 @@ impl GreetdBackend {
 
 #[cfg(test)]
 mod tests {
+    // `unwrap`/`expect` are banned on this crate's runtime paths
+    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
+    // A test is not a runtime path: a failed `expect` here is how a test
+    // reports a broken fixture, and rewriting each one as a match would
+    // make the failures harder to read, not the greeter safer.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
     use super::*;
     use crate::fake_server::{self, Config, Scenario, StartRequest};
     use std::time::{Duration, Instant};
