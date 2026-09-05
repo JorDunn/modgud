@@ -105,6 +105,25 @@
 //! navigation can find it yet* differs. See this stage's handoff for the
 //! full argument and the scope this leaves for a later stage.
 //!
+//! # Session selection and the Starting handoff (Stage 7)
+//!
+//! [`Reveal`] now owns a third roster-shaped thing alongside [`Self::users`]
+//! and the power cluster: [`Self::sessions`] (`modules::session::List`),
+//! resolved once at [`Reveal::new`] time — synchronously, not as a
+//! `boot()` `Task` (see `modules::session`'s doc comment for why). Session
+//! pills ([`Self::sessions_view`]) render only from [`Self::view`]'s
+//! `Selecting` arm, gated by [`Self::session_pill_count`]'s three
+//! conditions — deliberately narrower than the power cluster's "every
+//! state" reach, because choosing *which* session to start belongs with
+//! the rest of the pre-login picks (tile, username), not mid-conversation.
+//!
+//! [`Self::hand_off`] reads [`Self::selected_session`] to build
+//! [`Effect::Start`]'s `cmd` and `env` (`XDG_SESSION_TYPE=wayland`,
+//! `XDG_CURRENT_DESKTOP=<desktop_names or niri>` — PLAN.md's Stage 7 bullet
+//! 2), and deliberately leaves [`Self::message`] untouched: the `Starting`
+//! surface is [`Self::starting_view`]'s dedicated 44 px `screen_title`
+//! text, not the shared message line every other state uses.
+//!
 //! # What this module deliberately does not do
 //!
 //! - **It does not seed the password from the key that woke it** (the
@@ -121,7 +140,7 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{button, column, mouse_area, row, text, text_input};
 use iced::{Center, Element, Length, Subscription};
-use saola_theme::convert::{ui_font, ui_font_regular, ColorExt};
+use saola_theme::convert::{display_font, ui_font, ui_font_regular, ColorExt};
 use saola_theme::style;
 use saola_theme::{avatar, Surface, Theme};
 
@@ -129,6 +148,7 @@ use crate::backend::{Password, Step};
 use crate::config::GreeterConfig;
 use crate::modules::focus::{self, FocusTarget};
 use crate::modules::power::{self, PowerAction};
+use crate::modules::session;
 use crate::modules::users::{Roster, User};
 use crate::state_file::State as SavedState;
 
@@ -160,9 +180,12 @@ const SESSION_FAILED_WINDOW_SECS: u64 = 60;
 /// The banner copy for that case.
 const SESSION_FAILED_COPY: &str = "The last session ended unexpectedly.";
 
-/// What the surface says between `start_session` and process exit. Stage 7
-/// replaces this line with §7's 44 px "Starting niri…" screen title.
-const STARTING_COPY: &str = "Starting session…";
+/// What the surface says between `start_session` and process exit —
+/// style guide §7's greeter row: `screen_title` (44 px serif) "Starting
+/// niri…". Rendered by [`Reveal::starting_view`], not the shared
+/// [`Reveal::message`] line: `hand_off` deliberately leaves `message`
+/// untouched, so this copy is the *only* thing on screen while `Starting`.
+const STARTING_COPY: &str = "Starting niri…";
 
 /// Shown when `session_command` is configured to nothing at all — greetd
 /// would refuse an empty command, and a silent refusal on a login surface
@@ -225,9 +248,9 @@ pub enum Message {
     /// Enter — in the answer field, the username field, or on a focused
     /// tile.
     Submitted,
-    /// Session pill `n` was chosen. **Stage 7 draws the pills**, so
-    /// nothing constructs this yet; the machine already stores the choice.
-    #[allow(dead_code)] // Stage 7: the session pills send this
+    /// Session pill `n` was chosen (clicked, or Enter on the focused one
+    /// routes through [`Reveal::activate_focus`] instead — see its own
+    /// `FocusTarget::Session` arm).
     SessionChosen(usize),
     /// One reply from greetd, routed back by `main.rs` from whichever
     /// `Backend` call the last effect started.
@@ -302,18 +325,22 @@ pub enum Effect {
     Respond(Option<Password>),
     /// `Backend::cancel_session`.
     Cancel,
-    /// Record the start and hand off: write `username` to the state file,
-    /// then `Backend::start_session(cmd, env)`.
+    /// Record the start and hand off: write `username`/`session_name` to
+    /// the state file, then `Backend::start_session(cmd, env)`.
     ///
     /// PLAN.md names these as two effects (`RecordStart(username)` then
     /// `Start { cmd, env }`). They are one variant here because `update`
     /// returns exactly one effect per message and greetd's handoff has no
-    /// message between the two halves; `main.rs` performs them in PLAN.md's
-    /// order — the state file first, so a start that never completes still
-    /// leaves the timestamp the next boot's session-failed banner reads.
-    /// (**Stage 7** owns the write itself and the `env` contents.)
+    /// message between the two halves; `main.rs`'s `Effect::Start` arm
+    /// performs them in PLAN.md's order — the state file first (**Stage
+    /// 7**: `state_file::write`, via `main.rs`'s `record_start` helper), so
+    /// a start that never completes still leaves the timestamp the next
+    /// boot's session-failed banner reads.
     Start {
         username: String,
+        /// The chosen [`session::Session::name`] — what the state file
+        /// remembers as `last-session` (**Stage 7**).
+        session_name: String,
         cmd: Vec<String>,
         env: Vec<String>,
     },
@@ -426,17 +453,24 @@ pub struct Reveal {
     session_failed: bool,
     /// `show_user_list` — whether tiles are drawn at all.
     show_user_list: bool,
-    /// `session_command`, whitespace-split when the handoff happens.
-    session_command: String,
+    /// `show_sessions` — whether the session-pill row is ever offered (it
+    /// still only actually renders with more than one session to choose
+    /// between — see [`Self::session_pill_count`]).
+    show_sessions: bool,
+    /// The selectable sessions — [`session::List::discover`]'s result,
+    /// resolved once at construction (see `modules::session`'s doc comment
+    /// for why this is not a `boot()` `Task`).
+    sessions: session::List,
     /// `failure_delay`, before the per-failure multiplier.
     base_failure_delay: Duration,
     /// `last-user` from the state file — the preselected tile.
     last_user: Option<String>,
     /// Injected so the timeout tests do not wait 30 seconds.
     timeout: Duration,
-    /// Stage 7 renders the session pills; the machine already remembers
-    /// which one was chosen.
-    #[allow(dead_code)] // Stage 7: session pills read this
+    /// Which entry of [`Self::sessions`] `Backend::start_session` uses.
+    /// Preselected from the state file's `last-session` at construction
+    /// (mirrors [`Self::last_user`]/[`Self::preselected_index`]); a click
+    /// or Enter on a pill updates it while `Selecting` (**Stage 7**).
     selected_session: usize,
     /// Which power action is armed for the two-step confirm, and since
     /// when. `None` means nothing is armed. Independent of `state` — see
@@ -465,6 +499,16 @@ impl Reveal {
     /// outlives the process) while every timeout here must be immune to the
     /// wall clock jumping.
     pub fn new(config: &GreeterConfig, state: &SavedState, now: Instant, now_unix: u64) -> Self {
+        let sessions = session::List::discover(config);
+        // Mirrors `last_user`/`preselected_index`: an unknown or absent
+        // `last-session` falls back to the first entry rather than an
+        // out-of-range index `hand_off` would have to guard against later.
+        let selected_session = state
+            .last_session
+            .as_deref()
+            .and_then(|name| sessions.index_of(name))
+            .unwrap_or(0);
+
         Reveal {
             state: State::Idle,
             password: Password::default(),
@@ -481,11 +525,12 @@ impl Reveal {
             users: Roster { users: Vec::new() },
             session_failed: session_failed(state, now_unix),
             show_user_list: config.show_user_list,
-            session_command: config.session_command.clone(),
+            show_sessions: config.show_sessions,
+            sessions,
             base_failure_delay: Duration::from_secs(config.failure_delay),
             last_user: state.last_user.clone(),
             timeout: IDLE_TIMEOUT,
-            selected_session: 0,
+            selected_session,
             power_confirm: None,
             power_error: None,
         }
@@ -580,7 +625,13 @@ impl Reveal {
             }
             (State::Selecting, Message::Submitted) => self.activate_focus(now),
             (State::Selecting, Message::SessionChosen(index)) => {
-                self.selected_session = index;
+                // A stale index (the list changed under the click) must not
+                // move the selection somewhere that does not exist — same
+                // guard `Message::TileFocused` applies above.
+                if index < self.sessions.sessions.len() {
+                    self.selected_session = index;
+                    self.focus = FocusTarget::Session(index);
+                }
                 self.mark_active(now)
             }
             (State::Selecting, Message::Step(step)) => self.ignore_step(&step),
@@ -745,8 +796,16 @@ impl Reveal {
                 self.start_conversation(username)
             }
             FocusTarget::Power(action) => self.activate_power(action, now),
-            // Stage 7 selects sessions.
-            FocusTarget::Session(_) => Effect::None,
+            // Enter on a focused session pill: select it. `hand_off`
+            // reads `selected_session` when the login actually completes —
+            // there is nothing further to do here, and no reason to
+            // disturb the greetd conversation just for a selection change.
+            FocusTarget::Session(index) => {
+                if index < self.sessions.sessions.len() {
+                    self.selected_session = index;
+                }
+                Effect::None
+            }
         }
     }
 
@@ -826,19 +885,33 @@ impl Reveal {
     }
 
     /// The session is configured: record the start and hand off to greetd.
+    ///
+    /// **Deliberately does not touch [`Self::message`].** Unlike every
+    /// other transition in this module, the `Starting` surface is not the
+    /// message line at all — it is [`Self::starting_view`]'s dedicated
+    /// `screen_title` text (style guide §7). Leaving `message` as it was
+    /// (cleared, in every real path here — `submit`/`step_while_answering`
+    /// already cleared it before `Step::Success` could arrive) keeps the
+    /// two rendering paths from ever fighting over the same line.
     fn hand_off(&mut self, now: Instant) -> Effect {
-        let cmd: Vec<String> = self
-            .session_command
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        if cmd.is_empty() {
+        // An out-of-range `selected_session` (an empty list, or a stale
+        // index) reads the same as "nothing configured" — `NO_SESSION_
+        // COMMAND` covers both without a second message.
+        let Some(session) = self.sessions.sessions.get(self.selected_session) else {
+            return self.abandon(NO_SESSION_COMMAND.to_string(), now);
+        };
+        if session.exec.is_empty() {
             return self.abandon(NO_SESSION_COMMAND.to_string(), now);
         }
+        let cmd = session.exec.clone();
+        let env = vec![
+            "XDG_SESSION_TYPE=wayland".to_string(),
+            format!("XDG_CURRENT_DESKTOP={}", session.xdg_current_desktop()),
+        ];
+        let session_name = session.name.clone();
 
         self.clear_secret();
         self.prompt = None;
-        self.message = Some(STARTING_COPY.to_string());
         self.state = State::Starting;
         self.last_activity = now;
 
@@ -847,10 +920,9 @@ impl Reveal {
             // went through `start_conversation` — but a login surface does
             // not `expect()`; an empty name simply records nothing.
             username: self.username.clone().unwrap_or_default(),
+            session_name,
             cmd,
-            // Stage 7 fills this in (`XDG_SESSION_TYPE`,
-            // `XDG_CURRENT_DESKTOP`).
-            env: Vec::new(),
+            env,
         }
     }
 
@@ -1112,9 +1184,7 @@ impl Reveal {
             tiles: self.tile_count(),
             not_listed: self.state == State::Selecting,
             field: self.username_field_open || self.prompt.is_some(),
-            // Stage 7 fills this in; the traversal already handles it (see
-            // `modules::focus`'s own tests).
-            sessions: 0,
+            sessions: self.session_pill_count(),
             // Always present, matching `Self::power_view` being drawn
             // regardless of `state` — this module's doc comment, "The
             // power cluster ignores this machine's own state". Tab/arrow
@@ -1132,6 +1202,22 @@ impl Reveal {
     fn tile_count(&self) -> usize {
         if self.show_user_list {
             self.users.users.len()
+        } else {
+            0
+        }
+    }
+
+    /// How many session pills are drawn. Gated three ways: only while
+    /// `Selecting` (session choice belongs with the rest of the pre-login
+    /// picks — tiles and the username field — not mid-conversation), only
+    /// when `show_sessions` is configured, and only when there is more
+    /// than one session to choose between (style guide §7: "Session pills
+    /// only when configured, and only when more than one session is
+    /// installed" — a lone session has nothing to select). **Stage 7.**
+    fn session_pill_count(&self) -> usize {
+        if self.state == State::Selecting && self.show_sessions && self.sessions.sessions.len() > 1
+        {
+            self.sessions.sessions.len()
         } else {
             0
         }
@@ -1243,6 +1329,21 @@ impl Reveal {
                 if self.username_field_open {
                     stack = stack.push(self.username_field(t));
                 }
+                // Style guide §7: "a session list as ivory pills below the
+                // field" — drawn last in this column regardless of whether
+                // the field itself is open, so the row's position does not
+                // jump depending on tile vs. "Not listed?" state.
+                if self.session_pill_count() > 0 {
+                    stack = stack.push(self.sessions_view(t));
+                }
+            }
+            // **Stage 7.** Neither state renders the greetd conversation —
+            // `Starting`'s own screen title is the whole point, and
+            // `Exiting` is the same frame held one instant longer while the
+            // process is on its way out (see `Self::starting_view`'s doc
+            // comment).
+            State::Starting | State::Exiting => {
+                stack = stack.push(self.starting_view(t));
             }
             _ => {
                 stack = stack.push(self.account(t));
@@ -1374,6 +1475,39 @@ impl Reveal {
         strip.into()
     }
 
+    /// **Stage 7.** The session-pill row: style guide §7's "ivory pills
+    /// below the field", one per [`Self::sessions`] entry, terracotta when
+    /// selected. Only ever reached through [`Self::view`]'s `Selecting`
+    /// arm, guarded by [`Self::session_pill_count`] — see that method's
+    /// doc comment for the three-way gate.
+    ///
+    /// `style::button::list_row` rather than `selection_tile`: the tiles
+    /// above are square grid tiles at `radii.tile`, but a session pill is a
+    /// plain text pill at `radii.pill` — the same distinction the style
+    /// guide itself draws between a "grid-view tile" and a "list row".
+    fn sessions_view(&self, t: &Theme) -> Element<'_, Message> {
+        let mut strip = row![].spacing(t.sizes.pill_gap).align_y(Center);
+
+        for (index, session) in self.sessions.sessions.iter().enumerate() {
+            let selected = self.selected_session == index;
+            let focused = self.focus == FocusTarget::Session(index);
+
+            let pill = button(
+                text(session.name.clone())
+                    .font(ui_font(t))
+                    .size(t.typography.size.body),
+            )
+            .padding(t.sizes.popover_padding)
+            .height(Length::Fixed(t.sizes.list_row))
+            .style(style::button::list_row(t, Surface::Ink, selected, focused))
+            .on_press(Message::SessionChosen(index));
+
+            strip = strip.push(pill);
+        }
+
+        strip.into()
+    }
+
     /// The account the conversation belongs to: its avatar and display
     /// name when it is a listed one, otherwise just the typed username.
     fn account(&self, t: &Theme) -> Element<'_, Message> {
@@ -1394,6 +1528,22 @@ impl Reveal {
                 .color(t.on_ink.primary.into_iced()),
         );
         stack.into()
+    }
+
+    /// **Stage 7.** The `Starting`/`Exiting` surface: style guide §7's
+    /// screen title — `screen_title` (44 px), the display (serif) face,
+    /// centred over the `LockAwake` scrim `main.rs` already draws for every
+    /// awake state. Unlike [`Self::account`]'s `launcher_input`-sized text,
+    /// this is the same visual weight as [`crate::modules::clock::Clock`]'s
+    /// at-rest clock line — the greeter's one other full-size title —
+    /// because a handoff in progress deserves the same prominence as the
+    /// clock it is about to replace.
+    fn starting_view(&self, t: &Theme) -> Element<'_, Message> {
+        text(STARTING_COPY)
+            .font(display_font(t))
+            .size(t.typography.size.screen_title)
+            .color(t.on_ink.primary.into_iced())
+            .into()
     }
 
     /// The "Not listed?" username field. Never masked — a username is not a
@@ -1578,6 +1728,7 @@ mod tests {
 
     use super::*;
     use crate::backend::{Backend, Call, FakeBackend};
+    use crate::modules::session::{self, Session};
     use crate::modules::users::{Roster, User};
     use saola_theme::avatar::Avatar;
     use std::sync::Arc;
@@ -1718,7 +1869,10 @@ mod tests {
                 Call::Respond { secret: true },
                 Call::StartSession {
                     cmd: vec!["niri-session".to_string()],
-                    env: Vec::new(),
+                    env: vec![
+                        "XDG_SESSION_TYPE=wayland".to_string(),
+                        "XDG_CURRENT_DESKTOP=niri".to_string(),
+                    ],
                 },
             ]
         );
@@ -1944,7 +2098,10 @@ mod tests {
                 Call::Respond { secret: true },
                 Call::StartSession {
                     cmd: vec!["niri-session".to_string()],
-                    env: Vec::new(),
+                    env: vec![
+                        "XDG_SESSION_TYPE=wayland".to_string(),
+                        "XDG_CURRENT_DESKTOP=niri".to_string(),
+                    ],
                 },
             ]
         );
@@ -1973,7 +2130,10 @@ mod tests {
                 Call::Respond { secret: false },
                 Call::StartSession {
                     cmd: vec!["niri-session".to_string()],
-                    env: Vec::new(),
+                    env: vec![
+                        "XDG_SESSION_TYPE=wayland".to_string(),
+                        "XDG_CURRENT_DESKTOP=niri".to_string(),
+                    ],
                 },
             ]
         );
@@ -2399,6 +2559,235 @@ mod tests {
 
         assert_eq!(harness.reveal.state, State::Prompting);
         assert_eq!(harness.calls().len(), 1, "no extra greetd call was made");
+    }
+
+    // ---- Sessions and the Starting handoff (Stage 7) ----------------------
+
+    fn two_sessions() -> session::List {
+        session::List {
+            sessions: vec![
+                Session {
+                    name: "Niri".to_string(),
+                    exec: vec!["niri-session".to_string()],
+                    desktop_names: vec!["niri".to_string()],
+                },
+                Session {
+                    name: "GNOME".to_string(),
+                    exec: vec!["gnome-session".to_string()],
+                    desktop_names: vec!["GNOME".to_string(), "GNOME-Classic".to_string()],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn the_starting_copy_matches_the_style_guide() {
+        // Style guide §7's literal wording for the greeter row's screen
+        // title. Pinned as its own assertion so a future edit to the
+        // constant has to touch this test deliberately.
+        assert_eq!(STARTING_COPY, "Starting niri…");
+    }
+
+    #[tokio::test]
+    async fn hand_off_sends_the_default_sessions_cmd_and_env() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+
+        harness.choose_first_user().await;
+        harness.type_and_submit(PASSWORD).await;
+
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: true },
+                Call::StartSession {
+                    cmd: vec!["niri-session".to_string()],
+                    env: vec![
+                        "XDG_SESSION_TYPE=wayland".to_string(),
+                        "XDG_CURRENT_DESKTOP=niri".to_string(),
+                    ],
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn hand_off_uses_the_selected_sessions_exec_and_desktop_names() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.reveal.sessions = two_sessions();
+        harness.reveal.selected_session = 1;
+
+        harness.choose_first_user().await;
+        harness.type_and_submit(PASSWORD).await;
+
+        assert_eq!(
+            harness.calls().last(),
+            Some(&Call::StartSession {
+                cmd: vec!["gnome-session".to_string()],
+                env: vec![
+                    "XDG_SESSION_TYPE=wayland".to_string(),
+                    "XDG_CURRENT_DESKTOP=GNOME:GNOME-Classic".to_string(),
+                ],
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_out_of_range_selected_session_abandons_rather_than_starting() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        // The list shrank (or was never populated) under a stale index —
+        // `hand_off` must not panic or index out of bounds.
+        harness.reveal.sessions = session::List::default();
+
+        harness.choose_first_user().await;
+        harness.type_and_submit(PASSWORD).await;
+
+        assert_eq!(harness.reveal.state, State::Selecting);
+        assert_eq!(harness.reveal.message.as_deref(), Some(NO_SESSION_COMMAND));
+        assert!(
+            !harness
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::StartSession { .. })),
+            "a session that does not exist must never reach start_session"
+        );
+    }
+
+    #[tokio::test]
+    async fn reaching_starting_leaves_the_message_line_untouched() {
+        // Drives the machine to the exact instant `hand_off` runs, without
+        // letting the harness perform `start_session` and race past
+        // `Starting` — mirrors `the_password_buffer_is_empty_after_respond`'s
+        // hand-driven style for the same reason.
+        let mut harness = Harness::new(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Success,
+            ],
+            &["jordan"],
+        );
+
+        harness.choose_first_user().await;
+        harness
+            .send(Message::Changed(Password::new(PASSWORD.to_string())))
+            .await;
+        let effect = harness.reveal.update(Message::Submitted, harness.now);
+        let Effect::Respond(response) = effect else {
+            panic!("expected Respond, got {effect:?}");
+        };
+        let step = harness.backend.respond(response).await;
+
+        let start_effect = harness.reveal.update(Message::Step(step), harness.now);
+
+        assert_eq!(harness.reveal.state, State::Starting);
+        assert_eq!(harness.reveal.message, None);
+        assert!(matches!(start_effect, Effect::Start { .. }));
+    }
+
+    #[tokio::test]
+    async fn choosing_a_session_pill_updates_the_selection_and_focus() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.reveal.sessions = two_sessions();
+        harness.send(Message::Woke).await;
+
+        harness.send(Message::SessionChosen(1)).await;
+
+        assert_eq!(harness.reveal.selected_session, 1);
+        assert_eq!(harness.reveal.focus, focus::FocusTarget::Session(1));
+    }
+
+    #[tokio::test]
+    async fn an_out_of_range_session_choice_is_ignored() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.send(Message::Woke).await;
+
+        harness.send(Message::SessionChosen(9)).await;
+
+        assert_eq!(harness.reveal.selected_session, 0);
+    }
+
+    #[tokio::test]
+    async fn enter_on_a_focused_session_pill_selects_it() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.reveal.sessions = two_sessions();
+        harness.send(Message::Woke).await;
+        harness.reveal.focus = focus::FocusTarget::Session(1);
+
+        let effect = harness.reveal.update(Message::Submitted, harness.now);
+
+        assert!(matches!(effect, Effect::None));
+        assert_eq!(harness.reveal.selected_session, 1);
+    }
+
+    #[tokio::test]
+    async fn session_pills_need_show_sessions_and_more_than_one_session() {
+        let mut harness = Harness::new(vec![], &["jordan"]);
+        harness.send(Message::Woke).await;
+        assert_eq!(
+            harness.reveal.layout().sessions,
+            0,
+            "show_sessions is off by default"
+        );
+
+        harness.reveal.show_sessions = true;
+        assert_eq!(
+            harness.reveal.layout().sessions,
+            0,
+            "one session is nothing to choose between"
+        );
+
+        harness.reveal.sessions = two_sessions();
+        assert_eq!(harness.reveal.layout().sessions, 2);
+    }
+
+    #[tokio::test]
+    async fn session_pills_leave_the_tab_ring_outside_selecting() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.reveal.show_sessions = true;
+        harness.reveal.sessions = two_sessions();
+
+        harness.choose_first_user().await;
+        assert_eq!(harness.reveal.state, State::Prompting);
+
+        assert_eq!(
+            harness.reveal.layout().sessions,
+            0,
+            "sessions are a pre-login pick, not a mid-conversation one"
+        );
+    }
+
+    #[test]
+    fn new_preselects_the_last_session_by_name() {
+        // The default (`show_sessions #false`) list's one entry is named
+        // after `session_command` itself — see `modules::session::
+        // default_list` — so a matching `last-session` resolves to it.
+        let config = GreeterConfig {
+            session_command: "sway".to_string(),
+            ..GreeterConfig::default()
+        };
+        let state = SavedState {
+            last_session: Some("sway".to_string()),
+            ..SavedState::default()
+        };
+
+        let reveal = Reveal::new(&config, &state, Instant::now(), 0);
+
+        assert_eq!(reveal.selected_session, 0);
+    }
+
+    #[test]
+    fn new_falls_back_to_the_first_session_for_an_unknown_last_session() {
+        let state = SavedState {
+            last_session: Some("nonexistent".to_string()),
+            ..SavedState::default()
+        };
+
+        let reveal = Reveal::new(&GreeterConfig::default(), &state, Instant::now(), 0);
+
+        assert_eq!(reveal.selected_session, 0);
     }
 
     // ---- The exit-edge invariant -----------------------------------------

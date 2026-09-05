@@ -127,7 +127,25 @@
 //! guarantee. See `modules::keyboard`'s doc comment for the redaction that
 //! follows from reading every keystroke, including the ones typed into
 //! the password field.
+//!
+//! # Stage 7: sessions, the "Starting niri…" handoff, session-failed return
+//!
+//! [`Greeter::apply`]'s `Effect::Start` arm finally fills in the Stage 5
+//! `TODO`: it writes `state.kdl` (via the new free function
+//! [`record_start`]) *before* calling `Backend::start_session`, so a start
+//! that never completes still leaves the timestamp the next boot's
+//! session-failed banner (already wired since Stage 5) reads. `self.config`
+//! — carried since Stage 3 with a growing `#[allow(dead_code)]` — is what
+//! finally gets read here (`state_dir`), so that allow is gone for good.
+//!
+//! Session discovery and selection, the `env` this stage adds
+//! (`XDG_SESSION_TYPE`/`XDG_CURRENT_DESKTOP`), and the dedicated
+//! `screen_title` "Starting niri…" view all live inside `modules::session`
+//! and `modules::reveal` — nothing else changes in this file's own
+//! `boot`/`view`/`subscription` shape, unlike Stage 6's two new fields and
+//! two new subscriptions.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -204,10 +222,11 @@ struct Greeter {
     theme: Theme,
     /// Read once in `boot`, never re-read (Architecture: no live reload).
     /// `wallpaper`/`state_dir` are consumed at boot to build the wallpaper
-    /// task before this field is even set — the remaining knobs
-    /// (`hide_users`, `failure_delay`, `session_command`, `show_sessions`)
-    /// have no consumer yet; Stages 4, 5, and 7 are the ones that add one.
-    #[allow(dead_code)] // Stages 4/5/7: users, reveal machine, and sessions
+    /// task before this field is even set; `hide_users`, `failure_delay`,
+    /// `session_command` and `show_sessions` are consumed inside
+    /// `modules::reveal::Reveal::new` (Stages 4/5/7). **Stage 7** is what
+    /// finally reads this field itself, in `Greeter::apply`'s
+    /// `Effect::Start` arm — `state_dir` is where `record_start` writes.
     config: GreeterConfig,
     /// The §7 wallpaper ground. `None` until `Message::WallpaperLoaded`
     /// delivers a handle (or forever, on any decode failure) — either way,
@@ -439,14 +458,25 @@ impl Greeter {
 
             Effect::Cancel => self.converse(|backend| backend.cancel_session()),
 
-            Effect::Start { username, cmd, env } => {
-                // TODO(stage 7): write the state file here, *before* the
-                // handoff — `state_file::write(&self.config.state_dir,
-                // &State { last_user: Some(username), .. })` — so a start
+            Effect::Start {
+                username,
+                session_name,
+                cmd,
+                env,
+            } => {
+                // **Stage 7**, replacing the earlier stages' `TODO`. Writes
+                // the state file *before* the handoff — PLAN.md's
+                // Architecture: "written in exactly one place" — so a start
                 // that never completes still leaves the timestamp the next
-                // boot's session-failed banner reads. PLAN.md's Stage 7
-                // owns both this write and the `env` contents.
-                let _ = username;
+                // boot's session-failed banner reads. A write failure is
+                // silent, the same "best-effort, never blocks the login"
+                // rule `wallpaper.rs`'s cache-write already follows: this
+                // is record-keeping for a *future* boot, not something the
+                // handoff in front of the user right now depends on.
+                let now_unix = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs());
+                let _ = record_start(&self.config.state_dir, &username, &session_name, now_unix);
                 self.converse(move |backend| backend.start_session(cmd, env))
             }
 
@@ -648,6 +678,37 @@ impl Greeter {
     }
 }
 
+/// **Stage 7.** Builds and writes the `Effect::Start` record: `state.kdl`'s
+/// `last-user`, `last-session` and `last-session-started-at`. Pulled out of
+/// [`Greeter::apply`]'s `Effect::Start` arm into its own free function so
+/// this stage's "the state file is written, with the right fields" claim
+/// has a direct unit test to sit on — the same reasoning `modules::session`'s
+/// pure helpers get their own tests rather than only being exercised
+/// through `Reveal`.
+///
+/// The *ordering* claim ("written before the handoff") is not re-tested
+/// here — reading `Greeter::apply`'s `Effect::Start` arm shows this call
+/// sits textually before `self.converse(..)`, and there is no `await`
+/// between them for a scheduler to reorder — so it is verified by code
+/// reading and by the nested-niri run (this stage's handoff), the same way
+/// `Effect::Exit`'s single-producer claim leans on `modules::reveal`'s own
+/// test plus `main.rs`'s single consuming arm, not a `main.rs`-level test.
+fn record_start(
+    state_dir: &Path,
+    username: &str,
+    session_name: &str,
+    now_unix: u64,
+) -> std::io::Result<()> {
+    state_file::write(
+        state_dir,
+        &state_file::State {
+            last_user: Some(username.to_string()),
+            last_session_started_at: Some(now_unix),
+            last_session: Some(session_name.to_string()),
+        },
+    )
+}
+
 /// The greeter's top-level message enum. `Debug` is **hand-written** rather
 /// than derived: `Message::Reveal` can carry a `Password`, so a derived
 /// impl would put the user's password into the journal one keystroke at a
@@ -714,5 +775,72 @@ impl std::fmt::Debug for Message {
             Message::Reveal(message) => write!(f, "Reveal({message:?})"),
             Message::Keyboard(message) => write!(f, "Keyboard({message:?})"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // `unwrap`/`expect` are banned on this crate's runtime paths
+    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
+    // A test is not a runtime path: a failed `expect` here is how a test
+    // reports a broken fixture, and rewriting each one as a match would
+    // make the failures harder to read, not the greeter safer.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "saola-greeter-test-main-{}-{}",
+            std::process::id(),
+            label
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn record_start_writes_the_username_session_and_timestamp() {
+        let dir = temp_dir("record-start");
+
+        record_start(&dir, "jordan", "niri-session", 1_725_350_000).unwrap();
+        let state = state_file::read(&dir);
+
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(state.last_user.as_deref(), Some("jordan"));
+        assert_eq!(state.last_session.as_deref(), Some("niri-session"));
+        assert_eq!(state.last_session_started_at, Some(1_725_350_000));
+    }
+
+    #[test]
+    fn a_second_record_start_overwrites_the_first() {
+        // The state file's whole point is remembering the *last* start —
+        // proves `write`'s full-document replacement (see `state_file.rs`'s
+        // doc comment) actually reaches this call site, not just its own
+        // unit tests.
+        let dir = temp_dir("record-start-overwrite");
+
+        record_start(&dir, "jordan", "niri-session", 1_000).unwrap();
+        record_start(&dir, "morgan", "sway", 2_000).unwrap();
+        let state = state_file::read(&dir);
+
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(state.last_user.as_deref(), Some("morgan"));
+        assert_eq!(state.last_session.as_deref(), Some("sway"));
+        assert_eq!(state.last_session_started_at, Some(2_000));
+    }
+
+    #[test]
+    fn record_start_to_an_unwritable_directory_returns_an_error_not_a_panic() {
+        let missing_dir = std::env::temp_dir().join(format!(
+            "saola-greeter-test-main-record-start-missing-{}",
+            std::process::id()
+        ));
+        std::fs::remove_dir_all(&missing_dir).ok();
+
+        let result = record_start(&missing_dir, "jordan", "niri-session", 0);
+
+        assert!(result.is_err());
     }
 }

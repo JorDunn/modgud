@@ -22,9 +22,9 @@
 //! `config.rs`'s `greeter { }` node: a missing file, an empty file, a file
 //! with no `state { }` node, and a file naming only some of the three
 //! fields all parse without error — the fields simply come back `None`.
-//! `last-session` isn't consumed by anything until Stage 7's session-pill
-//! memory, but the schema and the read/write path land now so Stage 7 has
-//! nothing left to design here.
+//! `last-session` is Stage 7's session-pill memory: `modules::reveal::
+//! Reveal::new` reads it back to preselect a pill the same way `last-user`
+//! preselects a tile.
 //!
 //! # Resilience (binding — CLAUDE.md's panic-surface rule)
 //!
@@ -112,10 +112,9 @@ fn parse(contents: &str) -> State {
 /// rendered, written to a sibling `.tmp` path, then renamed over the real
 /// file — see the module doc comment's "Why `write` is atomic" section.
 ///
-/// **The only production call site is Stage 7's `Effect::RecordStart`
-/// arm** (PLAN.md's Architecture: "written in exactly one place"). Nothing
-/// in this stage calls it outside tests, hence the narrow allow below.
-#[allow(dead_code)] // Stage 7: Effect::RecordStart is the sole writer
+/// **The only production call site is `main.rs`'s `record_start`**, called
+/// from `Greeter::apply`'s `Effect::Start` arm (PLAN.md's Architecture:
+/// "written in exactly one place") — **Stage 7**.
 pub fn write(dir: &Path, state: &State) -> std::io::Result<()> {
     let path = state_path(dir);
     let tmp = path.with_extension("kdl.tmp");
