@@ -421,17 +421,17 @@ fn filter(rows: Vec<Row>, config: &GreeterConfig) -> Vec<User> {
 /// see that function's own doc comment for the precedence and why it takes
 /// a decoder closure rather than doing the decode itself.
 fn to_user(row: Row) -> User {
-    // TODO(L-2 upstream): saola-theme commit eab774c (after v0.13.0, pending
-    // the saola-theme-v0.14.0 tag) makes this a breaking change —
-    // `Avatar::resolve` gains a `max_bytes: u64` parameter before the decode
-    // closure and rejects non-regular files and over-cap files before
-    // reading. When the pin in `Cargo.toml` moves to that tag, pass
-    // `Avatar::MAX_BYTES_DEFAULT` (16 MiB) here; `decode_avatar`'s own
-    // decode limits stay as the second layer.
+    // Two layers bound the pre-auth avatar read (security review L-2). The
+    // theme's `max_bytes` cap (saola-theme-v0.14.0) refuses a candidate that
+    // is not a regular file or is over 16 MiB *before* reading a byte, and
+    // bounds the read itself so a file that grows after the stat still
+    // cannot pass. `decode_avatar`'s own `image::Limits` then cap the
+    // decoded dimensions and allocation of whatever did get read.
     let resolution = Avatar::resolve(
         row.icon_file.as_deref(),
         &row.display_name,
         row.home.as_deref(),
+        Avatar::MAX_BYTES_DEFAULT,
         decode_avatar,
     );
 

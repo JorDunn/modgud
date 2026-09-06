@@ -35,38 +35,25 @@
 //! actually produces `reveal::Effect::Power`. See that module's
 //! `activate_power` for the state machine this type serves.
 //!
-//! # The icons: embedded locally, not from `saola-theme`
+//! # The icons and the item recipe come from `saola-theme`
 //!
-//! `saola_theme::icon::Icon` (pinned at `saola-theme-v0.13.0`) has no
-//! `Power`/`RotateCw`/`Moon` variants — they were requested upstream
-//! 2026-09-03 alongside `UserRound` (PLAN.md's Stage 6 bullet 1) but the
-//! pinned tag predates that request. [`LocalIcon`] is the interim: three
-//! Lucide assets under `assets/icons/`, authored with the theme's own
-//! `stroke-width="2.75"`/`fill="none"`/`24×24 viewBox` conventions (see
-//! `tests::every_local_asset_matches_the_theme_stroke_convention`) so they
-//! are visually indistinguishable from a real `saola_theme::icon::Icon` once
-//! one exists. **TODO(saola-theme)**: once `Icon::Power`/`RotateCw`/`Moon`
-//! ship, delete `LocalIcon`, `local_icon`, and `assets/icons/{power,
-//! rotate-cw,moon}.svg`, and change [`cluster_item`] to call
-//! `saola_theme::icon::icon` directly — the reason it cannot today (a
-//! closed enum this crate cannot extend) is the whole reason this module
-//! exists in its current shape.
+//! `saola_theme::icon::Icon::{Power, RotateCw, Moon}` ship as of
+//! `saola-theme-v0.14.0` (requested upstream 2026-09-03, PLAN.md's Stage 6
+//! bullet 1). Before that tag this module carried three interim Lucide
+//! assets and a local copy of the bare-icon item recipe; both are gone now.
+//! [`cluster_item`] is a thin wrapper over
+//! `saola_theme::widget::bare_icon_item` (style guide's "bare-icon menu":
+//! ivory at 55% at rest, full terracotta hovered/selected, one reserved
+//! caption slot per item) that only maps a [`PowerAction`] to its glyph and
+//! documents what "emphasized" means for this cluster.
 //!
-//! [`cluster_item`] otherwise reimplements `saola_theme::widget::
-//! bare_icon_item`'s exact recipe (style guide's "bare-icon menu": ivory at
-//! 55% at rest, full terracotta hovered/selected, one reserved caption slot
-//! per item) byte-for-byte, using [`saola_theme::widget::role`]/[`Emphasis`]
-//! for the tint the same way the original does — the *only* thing this
-//! module reimplements is the glyph source.
 
 use std::time::{Duration, Instant};
 
-use iced::widget::svg::{Handle, Style as SvgStyle};
-use iced::widget::{button, column, container, svg, text, Space, Svg};
-use iced::{Center, Color, Element, Fill};
-use saola_theme::convert::{ui_font_regular, ColorExt};
-use saola_theme::widget::{role, Emphasis};
-use saola_theme::{style, Surface, Theme};
+use iced::Element;
+use saola_theme::icon::Icon;
+use saola_theme::widget::bare_icon_item;
+use saola_theme::Theme;
 use zbus::Connection;
 
 // ---------------------------------------------------------------------------
@@ -124,11 +111,14 @@ impl PowerAction {
         }
     }
 
-    fn glyph(self) -> LocalIcon {
+    /// The theme glyph for this action. `RotateCw` for reboot is the
+    /// theme's own choice: `RotateCcw` is the undo glyph, and a reboot is a
+    /// fresh start, not a step back.
+    fn glyph(self) -> Icon {
         match self {
-            PowerAction::PowerOff => LocalIcon::Power,
-            PowerAction::Reboot => LocalIcon::RotateCw,
-            PowerAction::Suspend => LocalIcon::Moon,
+            PowerAction::PowerOff => Icon::Power,
+            PowerAction::Reboot => Icon::RotateCw,
+            PowerAction::Suspend => Icon::Moon,
         }
     }
 }
@@ -237,45 +227,15 @@ fn dbus_failure(action: PowerAction, err: &zbus::Error) -> String {
 // Rendering — the bare-icon cluster item
 // ---------------------------------------------------------------------------
 
-/// The three Lucide glyphs this cluster needs that `saola-theme-v0.13.0`
-/// does not yet ship. See this module's doc comment's "TODO(saola-theme)".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LocalIcon {
-    Power,
-    RotateCw,
-    Moon,
-}
-
-impl LocalIcon {
-    fn bytes(self) -> &'static [u8] {
-        match self {
-            LocalIcon::Power => include_bytes!("../../assets/icons/power.svg"),
-            LocalIcon::RotateCw => include_bytes!("../../assets/icons/rotate-cw.svg"),
-            LocalIcon::Moon => include_bytes!("../../assets/icons/moon.svg"),
-        }
-    }
-}
-
-/// Builds a sized, tinted `Svg` for a [`LocalIcon`] — the same shape as
-/// `saola_theme::icon::icon`, over a locally-embedded asset instead of the
-/// theme's closed `Icon` enum. See that function's doc comment for exactly
-/// how `color` reaches the pixels (this mirrors it verbatim).
-fn local_icon<'a>(kind: LocalIcon, size: f32, color: Color) -> Svg<'a> {
-    svg(Handle::from_memory(kind.bytes()))
-        .width(size)
-        .height(size)
-        .style(move |_theme, _status| SvgStyle { color: Some(color) })
-}
-
-/// One power button in the top-right cluster, styled per style guide's
-/// "bare-icon menu" recipe — see this module's doc comment for why this
-/// reimplements `saola_theme::widget::bare_icon_item` instead of calling it.
+/// One power button in the top-right cluster: `saola_theme::widget::
+/// bare_icon_item` over this action's glyph.
 ///
-/// `emphasized` covers both of style guide's "hovered or selected": the
-/// caller passes `true` when this action currently holds the focus ring
-/// *or* is the one [`Confirm`] has armed, so a button that was clicked and
-/// then left (mouse moved away, keyboard elsewhere) still reads as "waiting
-/// for a second click" rather than fading back to 55%.
+/// `emphasized` is what the theme calls `hovered`, widened to cover both of
+/// style guide's "hovered or selected": the caller passes `true` when this
+/// action currently holds the focus ring *or* is the one [`Confirm`] has
+/// armed, so a button that was clicked and then left (mouse moved away,
+/// keyboard elsewhere) still reads as "waiting for a second click" rather
+/// than fading back to 55%.
 pub fn cluster_item<'a, M: Clone + 'a>(
     t: &Theme,
     action: PowerAction,
@@ -283,35 +243,7 @@ pub fn cluster_item<'a, M: Clone + 'a>(
     emphasized: bool,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let tint = if emphasized {
-        role(t, Surface::Ink, Emphasis::Live)
-    } else {
-        t.on_ink.tertiary.into_iced()
-    };
-    let label: Element<'a, M> = if emphasized {
-        text(caption)
-            .font(ui_font_regular(t))
-            .size(t.typography.size.secondary)
-            .color(tint)
-            .into()
-    } else {
-        Space::new().into()
-    };
-    let content = column![
-        local_icon(action.glyph(), t.sizes.icon_bare, tint),
-        container(label)
-            .width(Fill)
-            .height(t.sizes.grid_tile_label)
-            .align_x(Center)
-            .align_y(Center),
-    ]
-    .align_x(Center)
-    .spacing(t.sizes.gap_tight);
-
-    button(content)
-        .style(style::button::bare_icon(t))
-        .on_press_maybe(on_press)
-        .into()
+    bare_icon_item(t, action.glyph(), caption, emphasized, on_press)
 }
 
 #[cfg(test)]
@@ -437,32 +369,5 @@ mod tests {
             dbus_failure(PowerAction::Suspend, &err),
             "Could not suspend: no bus"
         );
-    }
-
-    // ---- Local icon assets ---------------------------------------------
-
-    /// Same convention `saola_theme::icon`'s own asset tests enforce on
-    /// its bundled set (`every_asset_bakes_in_the_theme_stroke_width`,
-    /// `every_asset_is_a_24x24_svg`) — applied here so these three
-    /// interim assets are visually indistinguishable from a real
-    /// `saola_theme::icon::Icon` once one exists to replace them.
-    #[test]
-    fn every_local_asset_matches_the_theme_stroke_convention() {
-        for kind in [LocalIcon::Power, LocalIcon::RotateCw, LocalIcon::Moon] {
-            let source = std::str::from_utf8(kind.bytes())
-                .unwrap_or_else(|_| panic!("{kind:?}'s asset is not valid UTF-8"));
-            assert!(
-                source.contains("viewBox=\"0 0 24 24\""),
-                "{kind:?}'s asset is not a 24x24 viewBox"
-            );
-            assert!(
-                source.contains("stroke-width=\"2.75\""),
-                "{kind:?}'s asset is missing stroke-width=\"2.75\""
-            );
-            assert!(
-                source.contains("fill=\"none\""),
-                "{kind:?}'s asset should be an unfilled outline (fill=\"none\")"
-            );
-        }
     }
 }

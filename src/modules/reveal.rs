@@ -1652,6 +1652,13 @@ impl Reveal {
         }
 
         let not_listed_focused = self.focus == FocusTarget::NotListed;
+        // TODO(saola-theme): PLAN.md's Stage 6 wants a `UserRound` person
+        // glyph here in place of an avatar, so this tile lines up with the
+        // user tiles. `Icon::UserRound` ships as of saola-theme-v0.14.0, but
+        // the theme has no glyph-in-avatar-disc view yet and no token for the
+        // glyph's size inside `avatar_lock`, and this crate must not mint
+        // either locally. Requested upstream 2026-09-06 as an
+        // `avatar::placeholder`-style view; swap it in when a tag ships it.
         strip = strip.push(
             button(
                 text("Not listed?")
