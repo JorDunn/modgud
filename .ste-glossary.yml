@@ -1,0 +1,653 @@
+name: saola-greeter
+# Technical Names — product, protocol, tool, and format names; CLI verbs,
+# subcommands, and flags; config-file keys; file paths; and other domain
+# nouns this project's docs use as fixed technical vocabulary rather than
+# general English. See ~/.claude/CLAUDE.md's Style Guide Links entry for the
+# ste100 invocation this file backs. Format copied from
+# saola-notifications/.ste-glossary.yml.
+technical_nouns:
+  - word: saola
+    approved_meaning: The Saola desktop environment and its project family name.
+  - word: saola-greeter
+    approved_meaning: This project — the greetd greeter for the Saola desktop environment.
+  - word: saola-lockscreen
+    approved_meaning: The Saola session locker, the closest sibling project to this one.
+  - word: saola-panel
+    approved_meaning: The Saola status bar, the source of this project's battery-reading code.
+  - word: saola-theme
+    approved_meaning: The Saola design-system crate that supplies colors, sizes, and font tokens.
+  - word: niri
+    approved_meaning: The niri Wayland compositor this project runs under.
+  - word: greetd
+    approved_meaning: The login-manager daemon this project is a front end for.
+  - word: greetd.rs
+    approved_meaning: This project's own source file that talks to greetd.
+  - word: fake-greetd
+    approved_meaning: This project's own scripted stand-in for greetd, used for testing.
+  - word: PAM
+    approved_meaning: The Linux password-checking system greetd uses.
+  - word: IPC
+    approved_meaning: A protocol for two running programs to exchange messages.
+  - word: wayland
+    approved_meaning: The Wayland display protocol.
+  - word: rust
+    approved_meaning: The Rust programming language.
+  - word: cargo
+    approved_meaning: The Rust package manager and build tool.
+  - word: clippy
+    approved_meaning: The Rust lint tool cargo runs.
+  - word: fmt
+    approved_meaning: Part of the command cargo fmt, this project's own code-formatting check.
+  - word: git
+    approved_meaning: The git version-control tool.
+  - word: KDL
+    approved_meaning: The config-file language this project's own settings files use.
+  - word: mit
+    approved_meaning: The MIT software license.
+  - word: apache
+    approved_meaning: The Apache software license.
+  - word: license
+    approved_meaning: The legal terms a project is under.
+    inflections: [licenses, licensed]
+  - word: AUR
+    approved_meaning: The Arch User Repository, a place Arch Linux users share package build scripts.
+  - word: Arch
+    approved_meaning: The Arch Linux operating system.
+  - word: PKGBUILD
+    approved_meaning: An Arch Linux package build script.
+  - word: polkit
+    approved_meaning: The Linux system that grants permission for actions such as shutdown.
+  - word: plymouth
+    approved_meaning: A Linux program that shows a splash screen while the system starts.
+  - word: systemd
+    approved_meaning: The Linux service manager this project's drop-in files and tmpfiles config work with.
+  - word: tmpfiles
+    approved_meaning: Part of the systemd-tmpfiles tool name, which creates and sets up this project's own state directory.
+  - word: sudo
+    approved_meaning: The command that runs another command with root permission.
+  - word: root
+    approved_meaning: The Linux system administrator account, with permission for every action.
+  - word: config
+    approved_meaning: A config file, short for configuration.
+    inflections: [configs]
+  - word: dir
+    approved_meaning: A directory, short for directory.
+  - word: greeter.kdl
+    approved_meaning: This project's own config file name.
+  - word: state.kdl
+    approved_meaning: This project's own state file name, where it remembers the last user and session.
+  - word: niri-greeter.kdl
+    approved_meaning: This project's own niri config file, the one greetd runs this project's binary under.
+  - word: config.toml
+    approved_meaning: greetd's own config file name.
+  - word: config.toml.example
+    approved_meaning: This project's own example greetd config file, shipped under contrib/.
+  - word: SAOLA_GREETER_CONFIG
+    approved_meaning: The environment variable that overrides this project's own config-file path.
+  - word: GREETD_SOCK
+    approved_meaning: The environment variable naming the Unix socket path greetd or fake-greetd listens on.
+  - word: wallpaper
+    approved_meaning: The background image setting, or the image file itself.
+  - word: session_command
+    approved_meaning: This project's own config setting naming the command to start after a correct password.
+  - word: show_sessions
+    approved_meaning: This project's own config setting that turns the session-pill list on or off.
+  - word: show_user_list
+    approved_meaning: This project's own config setting that turns the user-tile list on or off.
+  - word: hide_users
+    approved_meaning: This project's own config setting naming usernames to leave off the tile list.
+  - word: failure_delay
+    approved_meaning: This project's own config setting naming the base wait time after a wrong password.
+  - word: state_dir
+    approved_meaning: This project's own config setting naming where the state file and wallpaper cache live.
+  - word: niri-session
+    approved_meaning: The default session command this project hands to greetd.
+  - word: scenario
+    approved_meaning: One of fake-greetd's own scripted login stories.
+    inflections: [scenarios]
+  - word: password-ok
+    approved_meaning: A fake-greetd scenario name, a login story where the password is accepted.
+  - word: password-wrong
+    approved_meaning: A fake-greetd scenario name, a login story where the password is refused.
+  - word: expired-password
+    approved_meaning: A fake-greetd scenario name, a login story with an expired-password step.
+  - word: fingerprint-info
+    approved_meaning: A fake-greetd scenario name, a login story with an informational fingerprint prompt.
+  - word: greetd-error
+    approved_meaning: A fake-greetd scenario name, a login story where greetd itself reports an error.
+  - word: slow
+    approved_meaning: A fake-greetd scenario name, a login story with an added wait.
+  - word: gdm
+    approved_meaning: An example username in the hide_users setting, another login manager's own service account.
+  - word: sddm
+    approved_meaning: An example username in the hide_users setting, another login manager's own service account.
+  - word: uid
+    approved_meaning: A Linux user account's numeric identifier.
+  - word: greeter
+    approved_meaning: The Linux user account greetd runs this project's binary as.
+  - word: version
+    approved_meaning: A numbered release of this project.
+    inflections: [versions]
+  - word: v0.1
+    approved_meaning: This project's first planned numbered release.
+  - word: binary
+    approved_meaning: A compiled, runnable copy of this project's own program.
+    inflections: [binaries]
+  - word: file
+    approved_meaning: A named unit of data stored on disk.
+    inflections: [files]
+  - word: window
+    approved_meaning: A nested compositor window used for testing, or an on-screen window.
+  - word: environment
+    approved_meaning: An environment variable, or the set of environment variables a process runs under.
+  - word: type
+    approved_meaning: A fixed kind of value a setting must hold, such as a whole number or a true/false value.
+    part_of_speech: noun
+  - word: drop-in
+    approved_meaning: A small systemd config file that adds to, rather than replaces, another unit's settings.
+    inflections: [drop-ins]
+  - word: dbus
+    approved_meaning: The D-Bus message bus this project's power and battery code uses.
+  - word: contrib
+    approved_meaning: Part of the directory name contrib/, this project's own packaging and setup files.
+  - word: readme.md
+    approved_meaning: This project's own top-level readme file name.
+  - word: style guide
+    approved_meaning: docs/SAOLA-STYLE-GUIDE.md, the Saola design system's own written design rules.
+  - word: release
+    approved_meaning: A copy of this project's own program, built for shipping.
+    inflections: [releases]
+  - word: failure
+    approved_meaning: One wrong password try.
+    inflections: [failures]
+  - word: '''s'
+    approved_meaning: The possessive marker after a noun.
+  - word: --all
+    approved_meaning: Part of the flag --all-targets, passed to cargo clippy.
+  - word: --bins
+    approved_meaning: The cargo flag that builds every binary target.
+  - word: --check
+    approved_meaning: The cargo fmt flag that checks format with no file changes.
+  - word: --create
+    approved_meaning: The systemd-tmpfiles flag that makes files and directories from a config.
+  - word: --password
+    approved_meaning: The fake-greetd flag that sets the accepted password for password-ok.
+  - word: --release
+    approved_meaning: The cargo flag that builds an optimized, shippable binary.
+  - word: --scenario
+    approved_meaning: The fake-greetd flag that picks a scripted login story.
+  - word: --session
+    approved_meaning: A niri flag this project's own dev config must never use.
+  - word: -D
+    approved_meaning: Part of the cargo clippy flag -D warnings, which turns warnings into errors.
+  - word: -c
+    approved_meaning: The niri flag that names a config file path.
+  - word: -f
+    approved_meaning: The pkill flag that matches a process by its full command line.
+  - word: ./contrib
+    approved_meaning: A relative path to this repository's own contrib directory.
+  - word: ./target
+    approved_meaning: A relative path to this repository's own build output directory.
+  - word: /etc
+    approved_meaning: The Linux directory for system-wide config files.
+  - word: /tmp
+    approved_meaning: The Linux directory for temporary files.
+  - word: /usr
+    approved_meaning: The Linux directory for installed programs and shared files.
+  - word: /var
+    approved_meaning: The Linux directory for variable system data, such as state files.
+  - word: Contributing
+    approved_meaning: The name of this file's section about outside code changes.
+  - word: Credits
+    approved_meaning: The name of this file's section that names other projects.
+  - word: Docs
+    approved_meaning: The name of this file's section about other documents in this repository.
+  - word: Every
+    approved_meaning: A word that means each one, with no exception.
+  - word: GREETD_SOCK=/tmp
+    approved_meaning: Part of a shell command line that sets GREETD_SOCK to a /tmp path.
+  - word: GUIDE.md
+    approved_meaning: Part of the file name SAOLA-STYLE-GUIDE.md.
+  - word: Matching
+    approved_meaning: Being the same as another named thing.
+  - word: Order
+    approved_meaning: A named sequence of steps, or a fixed sequence itself.
+  - word: PATH="$PWD
+    approved_meaning: Part of a shell command line that sets PATH from the working directory.
+  - word: Pick
+    approved_meaning: To choose one item from a set.
+  - word: Reading
+    approved_meaning: The act of taking in a value, such as a temperature.
+  - word: Restart
+    approved_meaning: To stop a running program and start it again.
+  - word: Section
+    approved_meaning: One named part of a document, such as this file or the style guide.
+  - word: Trying
+    approved_meaning: The act of running a program to see it work.
+  - word: Unix
+    approved_meaning: The Unix family of operating systems, the source of the socket type this project uses.
+  - word: already
+    approved_meaning: A word that means at or before this point in time.
+  - word: background
+    approved_meaning: The part of the screen behind other on-screen elements.
+  - word: bar
+    approved_meaning: A short name for a status bar, such as saola-panel's own.
+  - word: base
+    approved_meaning: The starting value a later value is built from.
+  - word: bash
+    approved_meaning: The shell language this project's own example commands use.
+  - word: bin
+    approved_meaning: Part of the directory name src/bin, or a short name for a binary.
+  - word: block
+    approved_meaning: A named, bounded part of a config file, such as the greeter block.
+  - word: boots
+    approved_meaning: Starts up, said of a machine or operating system.
+  - word: both
+    approved_meaning: The two items just named, together.
+  - word: cached
+    approved_meaning: Saved to a local copy, for later reuse without a repeat fetch.
+  - word: call
+    approved_meaning: One network request, or a single use of a function.
+  - word: calls
+    approved_meaning: Makes a request, or several requests, over a network.
+  - word: checksum
+    approved_meaning: A number that proves a downloaded file matches the original.
+  - word: choice
+    approved_meaning: A value picked from a set of options.
+  - word: chosen
+    approved_meaning: Picked out from a set of options.
+  - word: clock
+    approved_meaning: The on-screen display of the current time.
+  - word: closest
+    approved_meaning: Most alike, or nearest in relation.
+  - word: command
+    approved_meaning: One instruction typed at a shell prompt, or a config value naming one.
+  - word: commands
+    approved_meaning: More than one instruction typed at a shell prompt.
+  - word: compositor
+    approved_meaning: The program that draws every window on screen, such as niri.
+  - word: config.toml.bak
+    approved_meaning: The backup file name this file's own install steps create for greetd's config.
+  - word: contrib/
+    approved_meaning: This repository's own directory of packaging and setup files.
+  - word: cp
+    approved_meaning: The shell command that copies a file.
+  - word: creates
+    approved_meaning: Makes a new file or directory that did not exist before.
+  - word: daemon
+    approved_meaning: A background service process, such as greetd.
+  - word: debug
+    approved_meaning: An unoptimized build, made for local testing rather than shipping.
+  - word: debug:$PATH
+    approved_meaning: Part of a shell command line that adds a debug directory to PATH.
+  - word: default
+    approved_meaning: The value a setting takes with no config file present.
+  - word: defaults
+    approved_meaning: The built-in values a program uses with no config file present.
+  - word: dependency
+    approved_meaning: Outside code or a network call a program relies on.
+  - word: design
+    approved_meaning: The visual and structural choices behind a project, such as saola-theme's own.
+  - word: desktop
+    approved_meaning: Part of the term desktop environment, such as Saola itself.
+  - word: dev
+    approved_meaning: Short for development, work done before a shipped release.
+  - word: development
+    approved_meaning: The work of building and testing a project before release.
+  - word: docs
+    approved_meaning: Short for documents, such as this file and the style guide.
+  - word: draws
+    approved_meaning: Paints pixels for a screen, said of a program.
+  - word: every
+    approved_meaning: Each one of a set, with no exception.
+  - word: expects
+    approved_meaning: Needs a named value to be present, said of a program.
+  - word: fake
+    approved_meaning: Not real, said of the scripted greetd server this project ships for testing.
+  - word: 'false'
+    approved_meaning: The boolean value that turns a setting off.
+  - word: field
+    approved_meaning: The on-screen box where a user types a password.
+  - word: fingerprint
+    approved_meaning: A biometric login method this project's fake server can script.
+  - word: flag
+    approved_meaning: A named option passed on a command line, such as --release.
+  - word: focus
+    approved_meaning: The on-screen ring that marks the active control.
+  - word: font
+    approved_meaning: The typeface a design system such as saola-theme names for on-screen text.
+  - word: further
+    approved_meaning: Later, or in addition to what came before.
+  - word: future
+    approved_meaning: Time still to come, not yet reached.
+  - word: goal
+    approved_meaning: A named result a project's own stage or release aims for.
+  - word: greetd.service
+    approved_meaning: The systemd unit name that starts greetd.
+  - word: greetd.service.d
+    approved_meaning: The systemd drop-in directory name for greetd's own unit.
+  - word: greetd.sock
+    approved_meaning: A short file name this project's own examples use for a greetd socket.
+  - word: greeter.conf
+    approved_meaning: Part of this project's own tmpfiles config file name.
+  - word: greeter.rules
+    approved_meaning: Part of this project's own polkit rule file name.
+  - word: guide
+    approved_meaning: Short for style guide, the Saola design system's own written rules.
+  - word: hand
+    approved_meaning: Part of the phrase by hand, meaning done by a person, not a program.
+  - word: hands
+    approved_meaning: Passes a value from one program to another.
+  - word: happen
+    approved_meaning: To take place, said of an event such as a password check.
+  - word: https://github.com/JorDunn/saola-lockscreen
+    approved_meaning: The web address of the saola-lockscreen project.
+  - word: https://github.com/JorDunn/saola-panel
+    approved_meaning: The web address of the saola-panel project.
+  - word: https://github.com/JorDunn/saola-theme
+    approved_meaning: The web address of the saola-theme project.
+  - word: image
+    approved_meaning: A picture file, such as a wallpaper.
+  - word: info
+    approved_meaning: Short for information, one kind of message greetd can send.
+  - word: inside
+    approved_meaning: Within the bounds of something named, such as a window.
+  - word: instead
+    approved_meaning: In place of another named thing.
+  - word: interactive
+    approved_meaning: Needing a person present to answer a prompt.
+  - word: itself
+    approved_meaning: The same thing just named, not anything else.
+  - word: key
+    approved_meaning: Short for config key, one named setting in a config file.
+  - word: later
+    approved_meaning: At a time after this point.
+  - word: layout
+    approved_meaning: The on-screen arrangement of controls, or a config value naming a keyboard layout.
+  - word: leave
+    approved_meaning: To not include a named item.
+  - word: lib
+    approved_meaning: Short for library, part of a path such as /var/lib.
+  - word: like
+    approved_meaning: In the same way as, or similar to, a named thing.
+  - word: line
+    approved_meaning: One row of on-screen text, or one row in a file.
+  - word: list
+    approved_meaning: A named, ordered set of items, such as a user-tile list.
+  - word: listed
+    approved_meaning: Named and shown, in a list.
+  - word: lockscreen
+    approved_meaning: Part of the project name saola-lockscreen.
+  - word: login
+    approved_meaning: The act of signing in to a session, or a config naming that daemon.
+  - word: machine
+    approved_meaning: A computer this project's own build or test runs on.
+  - word: matching
+    approved_meaning: The same as another named thing.
+  - word: message
+    approved_meaning: One short line of on-screen or logged text.
+  - word: mistake
+    approved_meaning: A wrong action taken by a person.
+  - word: need
+    approved_meaning: To require a named thing for a task to work.
+  - word: needed
+    approved_meaning: Required for a task to work.
+  - word: needs
+    approved_meaning: Requires a named thing for a task to work.
+  - word: nested
+    approved_meaning: Run inside another instance of the same kind of program.
+  - word: network
+    approved_meaning: The connection a program uses to reach another computer.
+  - word: never
+    approved_meaning: At no time, not once.
+  - word: note
+    approved_meaning: A short written point calling out something worth knowing.
+  - word: ok
+    approved_meaning: Part of the scenario name password-ok.
+  - word: once
+    approved_meaning: One time only.
+  - word: order
+    approved_meaning: The sequence steps happen in.
+  - word: orders
+    approved_meaning: Places steps in a fixed sequence, said of a systemd unit.
+  - word: otherwise
+    approved_meaning: In a different way than just stated.
+  - word: outdoor
+    approved_meaning: Outside a building, said of a temperature reading.
+  - word: outside
+    approved_meaning: Not within the bounds of something named, such as a repository.
+  - word: over
+    approved_meaning: By way of, said of a protocol or connection.
+  - word: own
+    approved_meaning: Belonging to the thing just named, not borrowed from elsewhere.
+  - word: owned
+    approved_meaning: Belonging to a named user or group.
+  - word: owner
+    approved_meaning: The named user or group a file belongs to.
+  - word: package
+    approved_meaning: A built copy of a project ready to install, such as an Arch package.
+  - word: parse
+    approved_meaning: To read a file's text and turn it into structured data.
+  - word: pass
+    approved_meaning: To go beyond a named limit, such as a socket path length limit.
+  - word: path
+    approved_meaning: The location of a file on disk.
+  - word: picks
+    approved_meaning: Chooses one item from a set, said of a program.
+  - word: picture
+    approved_meaning: An image, such as a wallpaper.
+  - word: pills
+    approved_meaning: The small, rounded on-screen shapes this project draws for users or sessions.
+  - word: pkill
+    approved_meaning: The shell command that stops a process by name.
+  - word: place
+    approved_meaning: A location, such as a place in a screen's layout.
+  - word: plain
+    approved_meaning: Simple, with no added decoration, said of a background color.
+  - word: plymouth.conf
+    approved_meaning: Part of this project's own optional systemd drop-in file name.
+  - word: ports
+    approved_meaning: Carries code over from one project into another, adapted to fit.
+  - word: present
+    approved_meaning: Existing, said of a file on disk.
+  - word: project
+    approved_meaning: A named body of code and documents, such as this repository.
+  - word: prompt
+    approved_meaning: An on-screen request for input, such as a password field.
+  - word: protocol
+    approved_meaning: A fixed set of rules two programs use to exchange messages.
+  - word: quit
+    approved_meaning: To stop running, said of a program such as niri.
+  - word: quits
+    approved_meaning: Stops running, said of a program such as niri.
+  - word: reader
+    approved_meaning: Part of the term screen reader, a program that reads a screen aloud.
+  - word: reading
+    approved_meaning: One value taken from a sensor, such as temperature.
+  - word: ready
+    approved_meaning: Prepared for the next step.
+  - word: real
+    approved_meaning: Genuine, not a stand-in used for testing.
+  - word: reason
+    approved_meaning: The cause behind a choice this project makes.
+  - word: reboot
+    approved_meaning: To restart a machine.
+  - word: reload
+    approved_meaning: To read a config again without a full restart, said of systemd.
+  - word: repository
+    approved_meaning: This project's own body of code and documents, tracked in git.
+  - word: rest
+    approved_meaning: The state saola-greeter is in with no tiles shown.
+  - word: restart
+    approved_meaning: To stop a running program and start it again.
+  - word: restore
+    approved_meaning: To bring back a saved copy of a file.
+  - word: ring
+    approved_meaning: Part of the term focus ring, the on-screen marker on the active control.
+  - word: rule
+    approved_meaning: A named policy, such as a polkit rule, or a project's own binding decision.
+  - word: saved
+    approved_meaning: Kept as a copy for later use.
+  - word: saves
+    approved_meaning: Keeps a copy of a file for later use.
+  - word: say
+    approved_meaning: To state a choice in writing.
+  - word: script
+    approved_meaning: A file of packaging instructions, such as an Arch build script.
+  - word: second
+    approved_meaning: The next one after the first, in a sequence of steps.
+  - word: seconds
+    approved_meaning: Units of time a wait or delay is measured in.
+  - word: server
+    approved_meaning: A program that answers requests from a client, such as fake-greetd.
+  - word: session
+    approved_meaning: A user's logged-in run of a desktop, or the config naming its command.
+  - word: sessions/*.desktop
+    approved_meaning: The glob pattern this project reads for wayland session files.
+  - word: share
+    approved_meaning: Part of a path such as /usr/share, for installed shared files.
+  - word: shell
+    approved_meaning: A login shell program, such as bash, or a shell command line.
+  - word: ships
+    approved_meaning: Comes included with a project, said of a file or tool.
+  - word: should
+    approved_meaning: A word that states what is expected to happen.
+  - word: shut
+    approved_meaning: Part of the phrase shut down, to power off a machine.
+  - word: sibling
+    approved_meaning: A closely related project, built the same way as this one.
+  - word: sit
+    approved_meaning: To be placed at a location, such as a socket path.
+  - word: size
+    approved_meaning: The on-screen dimension of a control or piece of text.
+  - word: socket
+    approved_meaning: A named endpoint two programs use to exchange messages over IPC.
+  - word: splash
+    approved_meaning: Part of the term splash screen, an image plymouth shows at startup.
+  - word: src
+    approved_meaning: Short for source, this project's own directory of program code.
+  - word: startup
+    approved_meaning: The time a program first runs, before its main work begins.
+  - word: state
+    approved_meaning: Saved values a program keeps between runs, such as the last user.
+  - word: status
+    approved_meaning: Part of the term status bar, such as saola-panel's own.
+  - word: still
+    approved_meaning: Continuing to be true, with no change.
+  - word: stories
+    approved_meaning: More than one scripted login path fake-greetd can play back.
+  - word: story
+    approved_meaning: One scripted login path fake-greetd can play back.
+  - word: style
+    approved_meaning: Part of the term style guide, the Saola design system's own written rules.
+  - word: support
+    approved_meaning: Working code for a named feature, such as a screen reader.
+  - word: supports
+    approved_meaning: Provides working code for a named feature.
+  - word: suspend
+    approved_meaning: To pause a machine to low-power sleep.
+  - word: systemctl
+    approved_meaning: The shell command that controls systemd services and units.
+  - word: takes
+    approved_meaning: Uses a named source as the origin of a value.
+  - word: talks
+    approved_meaning: Exchanges messages with another program, over a protocol.
+  - word: target
+    approved_meaning: Part of the path target/release, this project's own build output.
+  - word: targets
+    approved_meaning: Part of the flag --all-targets, passed to cargo clippy.
+  - word: template
+    approved_meaning: A file with placeholders, filled in later, such as this project's own PKGBUILD.
+  - word: terminal
+    approved_meaning: A window running a shell, where commands are typed.
+  - word: terms
+    approved_meaning: The stated conditions of a license.
+  - word: text
+    approved_meaning: The words shown on screen or written in a file.
+  - word: theme
+    approved_meaning: Part of the project name saola-theme.
+  - word: throwaway
+    approved_meaning: Made to be used once, then discarded, such as a test niri instance.
+  - word: tile
+    approved_meaning: The on-screen shape this project draws for one user.
+  - word: tiles
+    approved_meaning: The on-screen shapes this project draws for its users.
+  - word: tmpfiles.d
+    approved_meaning: Part of the systemd-tmpfiles config directory name.
+  - word: 'true'
+    approved_meaning: The boolean value that turns a setting on.
+  - word: under
+    approved_meaning: Below, or governed by, a named path or rule.
+  - word: unreadable
+    approved_meaning: Unable to be opened and read, said of a file.
+  - word: untested
+    approved_meaning: Not yet checked to see that it works.
+  - word: user
+    approved_meaning: A named Linux account, such as one shown as a tile.
+  - word: username
+    approved_meaning: The name typed to identify one user account.
+  - word: usernames
+    approved_meaning: The names typed to identify user accounts.
+  - word: valid
+    approved_meaning: Correctly formed, said of a file such as one in KDL.
+  - word: variable
+    approved_meaning: A named environment value a process reads at startup.
+  - word: visible
+    approved_meaning: Able to be seen on screen.
+  - word: wallpaper.png
+    approved_meaning: This project's own default background image file name.
+  - word: warning
+    approved_meaning: A message this project shows on a config problem.
+  - word: warnings
+    approved_meaning: Messages a program shows on a config problem.
+  - word: watch
+    approved_meaning: To keep checking a file for later changes.
+  - word: way
+    approved_meaning: A named method of doing a task.
+  - word: whatever
+    approved_meaning: Any one thing at all, out of an unnamed set.
+  - word: whole
+    approved_meaning: All of a named thing, with no part left out.
+  - word: writing
+    approved_meaning: Text set down in a document, such as this file.
+  - word: wrong
+    approved_meaning: Not correct, said of a password.
+  - word: yet
+    approved_meaning: Up to this point in time.
+  - word: yourself
+    approved_meaning: You, and no one else, doing a task by hand.
+
+technical_verbs:
+  - word: install
+    inflections: [installs, installed, installing]
+  - word: build
+    inflections: [builds, built, building]
+  - word: run
+    inflections: [runs, ran, running]
+  - word: test
+    inflections: [tests, tested, testing]
+  - word: click
+    inflections: [clicks, clicked, clicking]
+  - word: fetch
+    inflections: [fetches, fetched, fetching]
+  - word: check
+    inflections: [checks, checked, checking]
+  - word: start
+    inflections: [starts, started, starting]
+  - word: set
+    inflections: [sets, setting]
+  - word: point
+    inflections: [points, pointed, pointing]
+  - word: type
+    inflections: [types, typed, typing]
+  - word: wait
+    inflections: [waits, waited, waiting]
+  - word: name
+    inflections: [names, named, naming]
+  - word: sign
+    inflections: [signs, signed, signing]
+  - word: lock
+    inflections: [locks, locked, locking]
+  - word: show
+    inflections: [shows, showed, shown, showing]
+preferred_terms: {}

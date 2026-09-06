@@ -1,0 +1,101 @@
+# Maintainer: Jordan Dunn <jordan.dunn@nodetwo.io>
+#
+# Template — mirrors saola-lockscreen's and saola-panel's contrib/aur/PKGBUILD.
+# The @PKGVER@ placeholder and the SKIP checksum are filled in by CI: on each
+# GitHub release, .github/workflows/pkgbuild-release.yml substitutes the
+# version from the release tag, computes the tarball's real sha256, and
+# attaches the finished PKGBUILD to the release as an asset. (Not pushed to
+# the AUR — deliberately, for now.)
+
+pkgname=saola-greeter
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='greetd greeter for the Saola desktop environment (niri, greetd IPC)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/JorDunn/saola-greeter'
+license=('MIT OR Apache-2.0')
+# No `pam` here, unlike the lockscreen: this crate speaks greetd's own IPC
+# protocol (`greetd_ipc`) and never links libpam directly — greetd itself
+# owns the PAM conversation. `greetd` is a hard runtime dependency because
+# this package's whole job is running *as* a greetd session command; `niri`
+# and `swayidle` because contrib/niri-greeter.kdl (installed by this
+# package) spawns both by name at startup (PLAN.md's "Host" and "Idle"
+# rows). Same `ldd`-plus-dlopen reasoning as the siblings' depends= lines
+# for the rest: libxkbcommon (keyboard handling), libwayland (the client
+# stack), and the Vulkan loader (wgpu's default backend) are runtime-only,
+# dlopened by the iced/wgpu stack rather than link-time dependencies `ldd`
+# would show.
+depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader'
+         'greetd' 'niri' 'swayidle')
+# git: the saola-theme dependency is a git dependency (pinned to a release
+# tag in Cargo.toml), so `cargo fetch` needs git available.
+makedepends=('cargo' 'git')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgname-v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+# GitHub archives of tag saola-greeter-vX.Y.Z unpack to
+# saola-greeter-saola-greeter-vX.Y.Z (repo name + full tag; the leading-"v"
+# strip GitHub applies to v-prefixed tags doesn't fire here).
+_srcdir="$pkgname-$pkgname-v$pkgver"
+
+prepare() {
+  cd "$_srcdir"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_srcdir"
+  export RUSTUP_TOOLCHAIN=stable
+  # No `dev-*` cargo feature exists in this crate (CLAUDE.md's exit-code
+  # invariant section) — nothing to guard against here, unlike the
+  # lockscreen's `dev-unlock` note.
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$_srcdir"
+  export RUSTUP_TOOLCHAIN=stable
+  # The reveal state machine's unit tests run against FakeBackend/fake-greetd
+  # (CLAUDE.md's nested-niri rule) — no real greetd socket or Wayland display
+  # needed, so they are safe in a chroot/clean build.
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$_srcdir"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+
+  # State directory (0750 greeter:greeter) — created by systemd-tmpfiles at
+  # boot, not by this package's own file list.
+  install -Dm644 contrib/tmpfiles.d/saola-greeter.conf \
+    "$pkgdir/usr/lib/tmpfiles.d/saola-greeter.conf"
+
+  # Authorizes the `greeter` user's power actions without an interactive
+  # polkit prompt (src/modules/power.rs's `interactive = false` calls).
+  install -Dm644 contrib/polkit/50-saola-greeter.rules \
+    "$pkgdir/etc/polkit-1/rules.d/50-saola-greeter.rules"
+
+  # The niri config greetd launches as the `greeter` user. Marked `backup=`
+  # below: unlike the polkit rule and tmpfiles config (both fresh files with
+  # nothing to conflict with), this one is plausibly hand-edited on a
+  # running system (a different idle timeout, a HiDPI scale override), and
+  # an upgrade must not silently clobber that.
+  install -Dm644 contrib/niri-greeter.kdl "$pkgdir/etc/greetd/niri-greeter.kdl"
+
+  # NOT installed live: contrib/greetd/config.toml.example replaces the
+  # system's existing /etc/greetd/config.toml wholesale (it points greetd at
+  # a *different* default_session entirely), which is exactly the kind of
+  # silent takeover packaging must not do to a working display manager on
+  # upgrade. Ship it as a reference the README walks through instead; same
+  # reasoning covers the untested, opt-in plymouth systemd drop-in.
+  install -Dm644 contrib/greetd/config.toml.example \
+    "$pkgdir/usr/share/doc/$pkgname/config.toml.example"
+  install -Dm644 contrib/systemd/greetd.service.d/plymouth.conf \
+    "$pkgdir/usr/share/doc/$pkgname/plymouth.conf.example"
+
+  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+}
+
+backup=('etc/greetd/niri-greeter.kdl')
