@@ -16,9 +16,9 @@ license = "MIT OR Apache-2.0"
 # `icon::{battery_icon, Icon::MarkHorns}`, and the `screen_title`,
 # `lock_clock`, `lock_date`, `avatar_lock`, `avatar_initials`, `field_lock`,
 # `lock_stack_gap`, `hit_target_touch` tokens (all confirmed present at the
-# `saola-theme-v0.14.0` tag — the sizing tokens live in the `saola-tokens`
+# `saola-theme-v0.15.0` tag — the sizing tokens live in the `saola-tokens`
 # crate, re-exported here as `saola_theme::tokens`).
-saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-theme-v0.14.0", version = "0.14.0" }
+saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-theme-v0.15.0", version = "0.15.0" }
 # Same feature set as the lockscreen's/panel's `iced` line, for the same
 # reasons: `tokio` gives the app a runtime for the greetd IPC round-trips,
 # the D-Bus (zbus) calls, and the niri-ipc event stream, without spinning up

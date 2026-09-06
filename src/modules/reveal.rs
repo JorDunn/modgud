@@ -1652,30 +1652,31 @@ impl Reveal {
         }
 
         let not_listed_focused = self.focus == FocusTarget::NotListed;
-        // TODO(saola-theme): PLAN.md's Stage 6 wants a `UserRound` person
-        // glyph here in place of an avatar, so this tile lines up with the
-        // user tiles. saola-theme commit 90e6b7b (after v0.14.0, pending the
-        // next release-plz tag) adds exactly that:
-        // `avatar::placeholder(t, t.sizes.avatar_lock)` renders the glyph in
-        // the same disc `avatar::view` uses for initials, sized by the new
-        // `sizes.avatar_glyph` token. When the pin moves to that tag, put it
-        // above the "Not listed?" text in a `column!` mirroring the user
-        // tiles above, and delete this note.
+        // The same column shape as a user tile, with the theme's person
+        // glyph (`avatar::placeholder`, a `UserRound` in the initials disc)
+        // where the avatar would be, so the strip reads as one row of tiles
+        // (PLAN.md Stage 6). The disc is taller than the 44 px hit-target
+        // floor, so `Length::Shrink` matches the user tiles above rather than
+        // pinning a fixed height.
+        let not_listed_content = column![
+            avatar::placeholder(t, t.sizes.avatar_lock),
+            text("Not listed?")
+                .font(ui_font(t))
+                .size(t.typography.size.launcher_input),
+        ]
+        .align_x(Center)
+        .spacing(t.sizes.pill_gap);
         strip = strip.push(
-            button(
-                text("Not listed?")
-                    .font(ui_font(t))
-                    .size(t.typography.size.launcher_input),
-            )
-            .padding(t.sizes.popover_padding)
-            .height(t.sizes.hit_target_touch.max(t.sizes.hit_target_bar))
-            .style(style::button::selection_tile(
-                t,
-                Surface::Ink,
-                not_listed_focused,
-                not_listed_focused,
-            ))
-            .on_press(Message::TileChosen(Choice::NotListed)),
+            button(not_listed_content)
+                .padding(t.sizes.popover_padding)
+                .height(Length::Shrink)
+                .style(style::button::selection_tile(
+                    t,
+                    Surface::Ink,
+                    not_listed_focused,
+                    not_listed_focused,
+                ))
+                .on_press(Message::TileChosen(Choice::NotListed)),
         );
 
         strip.into()
