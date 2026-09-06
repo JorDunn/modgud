@@ -101,6 +101,14 @@ defence-in-depth) · **Info** (recorded so a future reader does not have to re-d
 
 **must-fix**
 
+> **Stage 10 status: fixed.** `HANDED_OFF` (`src/main.rs`) is a `static AtomicBool`, stored
+> only in the `Effect::Exit` arm and read only by the new `exit_code` function, which
+> `main` now returns via `std::process::ExitCode`. Covered by
+> `tests::a_completed_handoff_exits_zero`,
+> `tests::an_ok_result_with_no_handoff_is_not_exit_zero`, and
+> `tests::an_iced_error_is_never_exit_zero_even_with_a_stale_handoff_flag`
+> (`src/main.rs`). `CLAUDE.md` and `README.md` updated to name the flag.
+
 **Where:** `src/main.rs:193` (`fn main() -> iced::Result`), `src/main.rs:211` (`.run()`),
 `src/main.rs:507` (`Effect::Exit => iced::exit()`).
 **Dependency evidence (read, not assumed):**
@@ -219,6 +227,14 @@ happy path.
 
 **must-fix**
 
+> **Stage 10 status: fixed.** `Reveal::in_flight` (`src/modules/reveal.rs`) counts
+> outstanding round trips; `Cancelling` only returns to `Idle` once it reaches zero.
+> Covered by
+> `tests::a_reply_to_an_abandoned_request_cannot_be_mistaken_for_an_answer_to_a_new_session`
+> (the six-step scenario from this finding, traced exactly) and the extended
+> `tests::escape_while_authenticating_cancels_and_the_late_step_is_ignored`
+> (`src/modules/reveal.rs`).
+
 **Where:** `src/modules/reveal.rs:692-695` (the `Cancelling` arm), `:1002-1010` (`cancel`),
 `:641` (`(State::Creating, Message::Step(step)) => self.step_while_configuring(..)`),
 `:847` (`Step::Success => self.hand_off(now)`), `src/main.rs:519-531` (`converse`),
@@ -312,6 +328,13 @@ dropped `respond` future frees its plain-`String` copy of the password without z
 ### M-1 — one Enter keypress both arms and confirms a power action
 
 **must-fix**
+
+> **Stage 10 status: fixed.** `power::Confirm::is_ripe`/`MIN_CONFIRM_GAP` (250 ms,
+> `src/modules/power.rs`) gate `Reveal::activate_power`'s confirming arm
+> (`src/modules/reveal.rs`). Covered by
+> `tests::m1_one_enters_double_delivery_cannot_both_arm_and_confirm_a_power_action`
+> (`src/modules/reveal.rs`) and the `power::tests` ripeness table
+> (`src/modules/power.rs`).
 
 **Where:** `src/modules/reveal.rs:1681-1687` (the doc comment that states the mechanism),
 `:1694-1696` (`event_to_message` maps `Named::Enter` to `Message::Submitted`), `:1560`
@@ -409,6 +432,13 @@ time; they share a root.
 
 should-fix (do it with M-1)
 
+> **Stage 10 status: fixed**, option (b) from the fix sketch. `Reveal::hovered:
+> Option<PowerAction>` (`src/modules/reveal.rs`) now carries the caption-emphasis hover;
+> `Message::PowerFocused`/`Message::PowerBlurred` write only that field, never
+> `Self::focus`. Covered by
+> `tests::m2_hovering_a_power_button_does_not_move_the_keyboard_focus_ring`
+> (`src/modules/reveal.rs`).
+
 **Where:** `src/modules/reveal.rs:572-574` (the `PowerFocused` arm, guarded only by
 `state != State::Exiting`), `:1041-1045` (`focus_power` sets `self.focus` unconditionally),
 `:1406` (`mouse_area(item).on_enter(Message::PowerFocused(action))`), `:626`, `:798`.
@@ -448,6 +478,16 @@ that preserves the visual behaviour §7 asks for.
 ### M-3 — `hand_off`'s failure returns abandon an authenticated greetd session without cancelling it
 
 should-fix
+
+> **Stage 10 status: fixed**, both parts. `hand_off`'s two failure returns now call
+> `Reveal::cancel_with` (`src/modules/reveal.rs`) instead of `abandon`, so a
+> `cancel_session` goes out. `GreeterConfig::parse` also warns and falls back to the
+> default `session_command` when it is empty or all-whitespace
+> (`read_session_command`, `src/config.rs`). Covered by
+> `tests::an_out_of_range_selected_session_cancels_the_session_rather_than_starting`
+> (`src/modules/reveal.rs`) and
+> `config::tests::an_empty_session_command_falls_back_to_the_default_and_warns` /
+> `a_whitespace_only_session_command_falls_back_to_the_default` (`src/config.rs`).
 
 **Where:** `src/modules/reveal.rs:896-905`:
 
@@ -509,6 +549,15 @@ Belt and braces: validate `session_command` at config-load time
 
 should-fix (or won't-fix with an explicit note in the README)
 
+> **Stage 10 status: fixed.** Both states now tick (`Reveal::ticks`,
+> `src/modules/reveal.rs`): `Cancelling` gives up after `CANCELLING_TIMEOUT` (5 s) and
+> returns to `Idle`; `Starting` gives up after `STARTING_TIMEOUT` (30 s) and returns to
+> `Selecting` with a message, never sending `cancel_session` and never touching
+> `HANDED_OFF`. Covered by
+> `tests::cancelling_times_out_and_returns_to_idle_if_no_reply_ever_arrives` and
+> `tests::starting_times_out_and_returns_to_selecting_never_exiting`
+> (`src/modules/reveal.rs`).
+
 **Where:** `src/modules/reveal.rs:1289-1298`:
 
 ```rust
@@ -562,6 +611,13 @@ fixing.
 ### L-1 — `round_trip`'s early return on a retired socket skips the password wipe
 
 should-fix (three lines, and it removes a latent trap)
+
+> **Stage 10 status: fixed.** `wipe` (`src/greetd.rs`) is now a named function called from
+> both the early-return arm and the original post-write site. Covered by
+> `tests::wipe_clears_a_post_auth_message_responses_password_copy`,
+> `tests::wipe_leaves_every_other_request_untouched`, and
+> `tests::a_response_to_a_retired_socket_is_reported_unavailable_without_panicking`
+> (`src/greetd.rs`).
 
 **Where:** `src/greetd.rs:196-219`:
 
@@ -619,6 +675,16 @@ outside, so the test is really a regression guard on the shape.
 ### L-2 — pre-auth image decode of user-controlled bytes, behind an unbounded `std::fs::read`
 
 should-fix (the cap belongs here; the read belongs upstream)
+
+> **Stage 10 status: fixed (greeter half); upstream half deferred.** `decode_avatar`
+> (`src/modules/users.rs`) now decodes through `image::ImageReader` with explicit
+> `Limits` (`AVATAR_DECODE_MAX_DIMENSION` = 8192 px,
+> `AVATAR_DECODE_MAX_ALLOC_BYTES` = 64 MiB), keeping the existing zero-dimension check.
+> Covered by `tests::an_avatar_wider_than_the_decode_dimension_cap_is_rejected` and
+> `tests::an_avatar_over_the_decode_allocation_cap_is_rejected` (`src/modules/users.rs`).
+> The upstream half — `saola-theme`'s `Avatar::resolve` doing an unbounded
+> `std::fs::read` — is **not fixed here**: this repo cannot change `saola-theme`. Message
+> the `saola-theme` session with this finding (it affects saola-lockscreen too).
 
 **Where:** `src/modules/users.rs:405-411` (`to_user` → `Avatar::resolve`), `:446-463`
 (`decode_avatar`), and `saola-theme-v0.13.0`'s
@@ -692,6 +758,11 @@ exposure through the same function; note that when you file it.
 
 should-fix (one line)
 
+> **Stage 10 status: fixed.** `next_caps` (`src/modules/keyboard.rs`) now requires
+> `ch.is_uppercase() || ch.is_lowercase()` instead of `ch.is_alphabetic()`. Covered by
+> `tests::a_hebrew_letter_leaves_the_guess_exactly_as_it_was` and
+> `tests::a_han_character_leaves_the_guess_exactly_as_it_was` (`src/modules/keyboard.rs`).
+
 **Where:** `src/modules/keyboard.rs:192-201`:
 
 ```rust
@@ -735,6 +806,8 @@ and a Han character with and without Shift.
 
 won't-fix (record it; the claim in the doc comment should be narrowed)
 
+> **Stage 10 status: won't-fix, recorded.** See `CHANGELOG.md`'s "Known limitations".
+
 **Where:** `src/state_file.rs:118-123` and `src/wallpaper.rs:233-239`.
 
 ```rust
@@ -763,6 +836,8 @@ Two narrow inaccuracies in `state_file.rs:43-53`'s "Why `write` is atomic" secti
 ### L-5 — `fake-greetd`'s dev-tooling edges
 
 won't-fix (dev tooling, never shipped — but say so in the README's dev-loop section)
+
+> **Stage 10 status: won't-fix, recorded.** See `CHANGELOG.md`'s "Known limitations".
 
 **Where:** `src/bin/fake-greetd.rs:31-41`, `src/fake_server.rs:280` (`--password`),
 `:321-324` (`is_real_greetd_socket`), `:331-341` (`bind`).
@@ -794,6 +869,8 @@ user-derived thing printed anywhere is the username in `create_session` (`:378`)
 ### D-1 — 26 duplicated crates, all transitive
 
 won't-fix
+
+> **Stage 10 status: won't-fix, recorded.** See `CHANGELOG.md`'s "Known limitations".
 
 `cargo tree -e normal -d --depth 0` reports 26 crates present at two (or three) versions:
 `bitflags` 1.3.2/2.13.1, `calloop` 0.13/0.14.4, `calloop-wayland-source` 0.3/0.4.1,
@@ -837,6 +914,22 @@ and record the output. Two candidates I would expect it to flag as *unmaintained
 than vulnerable, from knowledge rather than measurement: `bitflags 1.x` (superseded,
 maintained only for compatibility) and `rustc-hash 1.1.0`. Both are transitive; treat that
 expectation as advisory until the tool actually runs.
+
+> **Stage 10 status: run.** `cargo install cargo-audit --locked` succeeded (network was
+> available); `cargo audit` scanned 513 crate dependencies against the RustSec advisory
+> database (1239 advisories loaded) and found **no vulnerability**. `cargo audit --deny
+> warnings` reports four warnings, none matching this review's guesses:
+>
+> | Crate | Version | Kind | Reached via |
+> |---|---|---|---|
+> | `paste` | 1.0.15 | unmaintained (RUSTSEC-2024-0436) | `image` → `exr` → `pulp` |
+> | `rustybuzz` | 0.20.1 | unmaintained (RUSTSEC-2026-0206) | `iced_tiny_skia`/`resvg` → `usvg` |
+> | `ttf-parser` | 0.25.1 | unmaintained (RUSTSEC-2026-0192) | `iced_wgpu` → `cosmic-text` → `fontdb` |
+> | `lru` | 0.16.4 | unsound: `LruCache::pop()` lacks panic safety (RUSTSEC-2026-0253) | `iced_wgpu` → `cryoglyph` |
+>
+> All four are transitive through `iced`'s own rendering/text stack, not through this
+> crate's own `[dependencies]`, and none sits on the avatar/wallpaper decode path L-2
+> covers. Recorded in `CHANGELOG.md`'s "Known limitations".
 
 ---
 
@@ -888,6 +981,9 @@ same reason. Left alone deliberately; naming it here so the next reader does not
 re-derive the proof. (Nothing else in the crate indexes on a runtime path — see "Checked and
 found clean".)
 
+> **Stage 10 status (I-1, I-2, I-3, I-4): won't-fix, recorded.** See `CHANGELOG.md`'s
+> "Known limitations".
+
 **I-5 — `hide_users` is a display filter, not access control.** `passes`
 (`src/modules/users.rs:369-383`) removes hidden accounts from the tile strip, and the
 uid/shell/`SystemAccount`/`Locked` filter does the same. None of it constrains what
@@ -900,6 +996,10 @@ leave off the tile list" without saying that a hidden user can still log in by t
 name, and someone will read it as a security control. **Stage 10 should add one sentence to
 the README** saying `hide_users` and `show_user_list` change what is shown, never who may
 log in. That is the only change this item wants.
+
+> **Stage 10 status: fixed (docs only).** `README.md`'s `hide_users` paragraph now says
+> `hide_users`/`show_user_list` control the tile list only, and that a hidden user can
+> still log in through the "Not listed?" field.
 
 **I-6 — the polkit rule's scope.** `contrib/polkit/50-saola-greeter.rules:21-34` grants
 `subject.user == "greeter"` six `org.freedesktop.login1` actions —
@@ -922,6 +1022,11 @@ The rule is installed by `contrib/aur/PKGBUILD:76-77`, so installing the package
 those actions to `greeter` whether or not saola-greeter is ever configured as the greeter.
 Worth one line in the README's install section.
 
+> **Stage 10 status: fixed (docs only).** `README.md`'s polkit-install paragraph now says
+> the rule grants control to the `greeter` user itself, and its AUR-packaging paragraph
+> now says the package installs that rule regardless of whether saola-greeter is
+> configured as the greeter.
+
 **I-7 — `.desktop` `Exec` field codes are not stripped.** `parse_desktop`
 (`src/modules/session.rs:214-219`) whitespace-splits `Exec` and passes every token to
 `Effect::Start`'s `cmd`, so a `wayland-sessions` entry containing `%U`, `%f` or `%k` hands
@@ -931,6 +1036,8 @@ root-owned `/usr/share/wayland-sessions`, so this is a functional gap rather tha
 security one. Recorded; a one-line `.filter(|t| !t.starts_with('%'))` would close it if
 Stage 10 has the appetite.
 
+> **Stage 10 status: won't-fix, recorded.** See `CHANGELOG.md`'s "Known limitations".
+
 **I-8 — `fake-greetd` exits 0 on `--help`.** `src/bin/fake-greetd.rs:33-36` returns from
 `main` after printing usage, which is exit 0. It is a separate binary, it is dev tooling,
 and it is **not** compiled into the greeter: `src/main.rs:179-180` gates
@@ -939,6 +1046,8 @@ file in via `#[path]` for its own binary only. The shipped greeter carries no sc
 code. The `fake-greetd` binary also has its own `#[tokio::main(flavor = "current_thread")]`
 runtime (`:29`) — that is a second *process*, not a second runtime inside the greeter, so
 `CLAUDE.md`'s one-runtime rule is intact.
+
+> **Stage 10 status: won't-fix, recorded.** See `CHANGELOG.md`'s "Known limitations".
 
 ---
 

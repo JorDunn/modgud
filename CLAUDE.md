@@ -111,6 +111,17 @@ or abandoned login would hand control back to `niri msg action quit
 it is not; downstream tooling (systemd, greetd itself) must be able to trust exit 0 as
 "a session actually started."
 
+**That claim is about the state machine; `main.rs`'s `HANDED_OFF` flag is what makes it
+true of the process too (Stage 10, `docs/REVIEW-v0.1.md` H-1).** `iced` 0.14 discards
+winit's own `EventLoopError` on a Wayland-level failure (niri itself crashing, the
+Wayland connection breaking), so `.run()` alone can return `Ok(())` with no
+`Effect::Exit` ever having fired. `HANDED_OFF` is a `static AtomicBool`, stored **only**
+in `Effect::Exit`'s arm — immediately before the crate's one `iced::exit()` call — and
+read **only** by `main`'s `exit_code` function, which is the sole place that decides the
+process's real exit code: `(Ok(()), true)` is 0, everything else is not. `grep -c
+'HANDED_OFF.store' src/` must stay 1, the same one-producer property `iced::exit` itself
+has.
+
 **No `dev-*` cargo feature exists in this crate, and none should be added casually.**
 The lockscreen's `dev-unlock` feature has no equivalent here: nested-niri dev testing
 uses the in-repo scripted `fake-greetd` server (`src/bin/fake-greetd.rs`) as the

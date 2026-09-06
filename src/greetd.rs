@@ -191,6 +191,24 @@ fn map_response(response: Response) -> Step {
     }
 }
 
+/// Zeroizes the password copy a [`Request::PostAuthMessageResponse`] holds,
+/// if any. A no-op for every other variant.
+///
+/// **Stage 10, L-1** (docs/REVIEW-v0.1.md): pulled out of [`round_trip`] so
+/// there is exactly one place doing this, called from **both** of that
+/// function's exits — the early return on a retired socket, and the
+/// original post-write site. Before this, only the second call site
+/// existed, so a `respond` that found the socket already retired dropped
+/// its plain `String` copy of the password unwiped.
+fn wipe(request: &mut Request) {
+    if let Request::PostAuthMessageResponse {
+        response: Some(secret),
+    } = request
+    {
+        secret.zeroize();
+    }
+}
+
 /// Writes one request, reads one response, maps it — holding the mutex
 /// across the pair.
 async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) -> Step {
@@ -200,6 +218,8 @@ async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) ->
     let mut guard = socket.lock().await;
 
     let Some(stream) = guard.as_mut() else {
+        // L-1: this early return must wipe too — see `wipe`'s doc comment.
+        wipe(&mut request);
         return Step::Unavailable(NOT_CONNECTED.to_string());
     };
 
@@ -210,12 +230,7 @@ async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) ->
     // anything can go wrong with the result above. This runs on the error
     // path too, which is the point: an early `return` must not be able to
     // skip it.
-    if let Request::PostAuthMessageResponse {
-        response: Some(secret),
-    } = &mut request
-    {
-        secret.zeroize();
-    }
+    wipe(&mut request);
     drop(request);
 
     if let Err(err) = written {
@@ -658,5 +673,81 @@ mod tests {
                 "a variant name must carry no body: {name}"
             );
         }
+    }
+
+    // ---- L-1 (docs/REVIEW-v0.1.md): the password wipe -------------------
+
+    #[test]
+    fn wipe_clears_a_post_auth_message_responses_password_copy() {
+        let mut request = Request::PostAuthMessageResponse {
+            response: Some(PASSWORD.to_string()),
+        };
+
+        wipe(&mut request);
+
+        match request {
+            Request::PostAuthMessageResponse {
+                response: Some(secret),
+            } => {
+                // `zeroize::Zeroize`'s `String` impl clears the backing
+                // `Vec`'s length to 0 as part of wiping it (see that
+                // crate's `impl Zeroize for Vec`), so an emptied string is
+                // the one externally observable proof the wipe ran —
+                // `round_trip`'s own callers cannot inspect freed memory.
+                assert!(secret.is_empty(), "the password copy must be wiped");
+            }
+            other => panic!("wipe must not change the request's shape: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wipe_leaves_every_other_request_untouched() {
+        // `wipe` must be a no-op for every request that carries no
+        // password — in particular it must never panic on `None` or on a
+        // variant with no `response` field at all. `Request` has no
+        // `PartialEq` (it is `greetd_ipc`'s own type), so each case is
+        // checked by destructuring rather than `assert_eq!`.
+        let mut create = Request::CreateSession {
+            username: "jordan".to_string(),
+        };
+        wipe(&mut create);
+        match create {
+            Request::CreateSession { username } => assert_eq!(username, "jordan"),
+            other => panic!("wipe changed the request's shape: {other:?}"),
+        }
+
+        let mut no_answer = Request::PostAuthMessageResponse { response: None };
+        wipe(&mut no_answer);
+        match no_answer {
+            Request::PostAuthMessageResponse { response } => {
+                assert!(response.is_none());
+            }
+            other => panic!("wipe changed the request's shape: {other:?}"),
+        }
+
+        let mut cancel = Request::CancelSession;
+        wipe(&mut cancel);
+        assert!(matches!(cancel, Request::CancelSession));
+    }
+
+    #[tokio::test]
+    async fn a_response_to_a_retired_socket_is_reported_unavailable_without_panicking() {
+        // The shape L-1 fixes: `round_trip`'s early return on a socket
+        // already taken out of service used to skip the wipe entirely.
+        // The wipe itself is not observable from outside this function
+        // (the request is dropped with it) — `wipe_clears_a_post_auth_
+        // message_responses_password_copy` above is what actually proves
+        // the zeroize runs. This test pins the surrounding shape: a
+        // password-bearing request against a retired socket must still
+        // resolve to `Step::Unavailable`, on the early-return path just
+        // the same as the transport-error path.
+        let socket: Mutex<Option<UnixStream>> = Mutex::new(None);
+        let request = Request::PostAuthMessageResponse {
+            response: Some(PASSWORD.to_string()),
+        };
+
+        let step = round_trip(&socket, request).await;
+
+        assert_eq!(step, Step::Unavailable(NOT_CONNECTED.to_string()));
     }
 }

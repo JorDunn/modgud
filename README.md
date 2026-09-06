@@ -16,7 +16,12 @@ sends greetd each password you give it, over greetd's own IPC protocol.
 greetd makes its own password check through PAM. On a correct
 password, saola-greeter tells greetd to run the chosen session
 (niri-session by default). saola-greeter then shows the text "Starting
-niri…" and exits. The exit code is 0.
+niri…" and exits with code 0.
+
+Exit code 0 has only one use: it tells you that a session started. Every
+other exit code tells you that a session did not start, for any reason —
+including a failure in the compositor that runs saola-greeter. saola-greeter
+checks that a session start took place before it gives exit code 0.
 
 ## Building and testing it
 
@@ -121,7 +126,10 @@ sudo systemd-tmpfiles --create
 ```
 
 This rule lets `greeter` shut down, reboot, and suspend the machine. No
-interactive prompt is needed.
+interactive prompt is needed. This rule gives this control to the
+`greeter` user itself, not only to the saola-greeter program. Every
+other program that runs as `greeter` gets the same control. On a
+default install, no other program runs as `greeter`.
 
 ```bash
 sudo install -Dm644 contrib/polkit/50-saola-greeter.rules /etc/polkit-1/rules.d/50-saola-greeter.rules
@@ -185,7 +193,9 @@ want to try it yourself.
 
 The file `contrib/aur/PKGBUILD` is a template for an Arch package build
 script. A release build fills in the version number and the source
-checksum. This repository does not send this file to the AUR.
+checksum. This repository does not send this file to the AUR. This
+package puts in place the polkit rule from the last section. It does
+this even if you do not set saola-greeter as your greeter.
 
 ## Setting it up
 
@@ -226,6 +236,10 @@ always give a username by hand.
 The config key `hide_users` names usernames to leave off the tile list.
 Its default names none. This config key adds to saola-greeter's own
 filter, a real login shell and a user ID between 1000 and 60000.
+`hide_users` and `show_user_list` control the tile list only, not who
+can log in. A hidden user can still type their own username into the
+"Not listed?" field to log in. greetd and PAM, not saola-greeter,
+control who can log in.
 
 The config key `failure_delay` names, in seconds, how long
 saola-greeter waits after a wrong password. Its default is `2`.

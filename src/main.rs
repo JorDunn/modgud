@@ -43,11 +43,11 @@
 //! them in this stage (see this stage's handoff for the nested-niri
 //! result), so both stay. `exit_on_close_request` is turned off
 //! deliberately: iced's default (`true`) would let a stray
-//! `WindowEvent::CloseRequested` end the run loop with `Ok(())`, which
-//! `iced::Result`'s `Termination` impl turns into process **exit 0** — the
-//! exact "looks like a clean handoff" outcome the exit-code invariant
-//! exists to prevent, for a window that has no close button and no
-//! legitimate reason to receive that event at all.
+//! `WindowEvent::CloseRequested` end the run loop with `Ok(())` for no
+//! reason this crate asked for — exactly the shape [`HANDED_OFF`] and
+//! [`exit_code`] exist to catch (Stage 10, docs/REVIEW-v0.1.md H-1) — for a
+//! window that has no close button and no legitimate reason to receive that
+//! event at all.
 //!
 //! **The wallpaper.** Decoded off the UI thread (`wallpaper::load_task`,
 //! `Task::perform`ed from `boot`) and cached under `config.state_dir` — see
@@ -146,6 +146,8 @@
 //! two new subscriptions.
 
 use std::path::Path;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -190,8 +192,31 @@ mod fake_server;
 const WALLPAPER_WARMUP_FRAMES: u8 = 10;
 const WALLPAPER_WARMUP_INTERVAL: Duration = Duration::from_millis(100);
 
-fn main() -> iced::Result {
-    iced::application(Greeter::boot, Greeter::update, Greeter::view)
+/// Set in exactly **one** place — [`Greeter::apply`]'s `Effect::Exit` arm,
+/// immediately before the crate's only `iced::exit()` call — and read in
+/// exactly one place, [`main`]. This is a *guard* on exit 0, never a
+/// producer of it.
+///
+/// # Why this exists (docs/REVIEW-v0.1.md H-1)
+///
+/// `CLAUDE.md`'s exit-code invariant is a claim about this crate's *state
+/// machine*: `Effect::Exit` has exactly one producer, `Starting` after
+/// `Step::Success`. It is not, on its own, a claim about the *process*.
+/// `iced_winit` discards the `Result<(), EventLoopError>` winit's own run
+/// loop returns (`iced_winit-0.14.0/src/lib.rs:449-453`), so a Wayland-level
+/// failure with nothing to do with this crate — niri (the greeter's own
+/// compositor) crashing, or the Wayland connection breaking — makes
+/// `.run()` return `Ok(())` with **no** `Effect::Exit` ever having fired.
+/// Before this flag, that `Ok(())` became process exit 0: a login surface
+/// reporting a clean handoff that never happened.
+///
+/// A grep for this flag's single `.store` call site must always turn up
+/// exactly one hit outside doc comments — the same one-producer property
+/// `iced::exit` itself has.
+static HANDED_OFF: AtomicBool = AtomicBool::new(false);
+
+fn main() -> ExitCode {
+    let result = iced::application(Greeter::boot, Greeter::update, Greeter::view)
         .theme(Greeter::theme)
         .subscription(Greeter::subscription)
         .window(window::Settings {
@@ -208,7 +233,31 @@ fn main() -> iced::Result {
             },
             ..Default::default()
         })
-        .run()
+        .run();
+
+    exit_code(result, HANDED_OFF.load(Ordering::SeqCst))
+}
+
+/// Turns iced's own `Result` plus [`HANDED_OFF`] into this process's exit
+/// code. Split out of [`main`] so H-1's fix — "`Ok(())` alone is no longer
+/// enough to earn exit 0" — is a plain function a test can call without
+/// opening a window.
+fn exit_code(result: iced::Result, handed_off: bool) -> ExitCode {
+    match (result, handed_off) {
+        (Ok(()), true) => ExitCode::SUCCESS,
+        // `Ok(())` without a handoff is iced/winit ending the run loop for a
+        // reason this crate never asked for (docs/REVIEW-v0.1.md H-1) — the
+        // Wayland connection broke, or niri itself went away. Exit 0 must
+        // never be reachable this way.
+        (Ok(()), false) => {
+            eprintln!("saola-greeter: exited without completing a login handoff");
+            ExitCode::from(3)
+        }
+        (Err(err), _) => {
+            eprintln!("saola-greeter: {err}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// The greeter's whole state. Grows across the remaining stages toward
@@ -503,8 +552,19 @@ impl Greeter {
             //  `exit_is_produced_by_exactly_one_state_and_message`
             //  test asserts that `Effect::Exit` has exactly one
             //  producer.
+            //
+            //  H-1 (docs/REVIEW-v0.1.md): that state-machine
+            //  guarantee is not, on its own, a guarantee about the
+            //  *process* — iced can end the run loop with `Ok(())`
+            //  for reasons that never reach this arm. `HANDED_OFF`
+            //  is the flag `main`'s `exit_code` reads to tell those
+            //  two `Ok(())`s apart; this is its one `store` site,
+            //  and it must run immediately before `iced::exit()`.
             // ==================================================
-            Effect::Exit => iced::exit(),
+            Effect::Exit => {
+                HANDED_OFF.store(true, Ordering::SeqCst);
+                iced::exit()
+            }
         }
     }
 
@@ -842,5 +902,40 @@ mod tests {
         let result = record_start(&missing_dir, "jordan", "niri-session", 0);
 
         assert!(result.is_err());
+    }
+
+    // ---- H-1: the exit-code invariant, at the process level -------------
+    //
+    // docs/REVIEW-v0.1.md H-1: `iced_winit` discards winit's own
+    // `EventLoopError` on a Wayland-level failure, so `iced::application(..)
+    // .run()` can return `Ok(())` even though `Effect::Exit` never fired.
+    // `exit_code` is the fix's whole decision, pulled out of `main` so it is
+    // testable without a window: a plain `Ok(())` is *not* enough to earn
+    // exit 0 any more, `handed_off` is.
+
+    fn boxed_error() -> Box<dyn std::error::Error + Send + Sync> {
+        Box::new(std::io::Error::other("no display"))
+    }
+
+    #[test]
+    fn a_completed_handoff_exits_zero() {
+        assert_eq!(exit_code(Ok(()), true), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn an_ok_result_with_no_handoff_is_not_exit_zero() {
+        // This is the exact shape H-1 found: `iced`'s run loop ended with
+        // `Ok(())` for a reason this crate never asked for (its own
+        // compositor died, the Wayland connection broke) and the process
+        // must not look like a clean handoff happened.
+        assert_ne!(exit_code(Ok(()), false), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn an_iced_error_is_never_exit_zero_even_with_a_stale_handoff_flag() {
+        // `handed_off` cannot un-fail a real `iced::Error` — the `Err` arm
+        // always wins, regardless of the flag.
+        let err = iced::Error::WindowCreationFailed(boxed_error());
+        assert_ne!(exit_code(Err(err), true), ExitCode::SUCCESS);
     }
 }

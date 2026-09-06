@@ -190,9 +190,7 @@ impl GreeterConfig {
         let wallpaper = read_arg_str(body, "wallpaper")
             .map(PathBuf::from)
             .unwrap_or(default.wallpaper);
-        let session_command = read_arg_str(body, "session_command")
-            .map(str::to_string)
-            .unwrap_or(default.session_command);
+        let session_command = read_session_command(body).unwrap_or(default.session_command);
         let show_sessions = read_arg_bool(body, "show_sessions").unwrap_or(default.show_sessions);
         let show_user_list =
             read_arg_bool(body, "show_user_list").unwrap_or(default.show_user_list);
@@ -237,6 +235,22 @@ fn resolve_path(env: Option<OsString>) -> PathBuf {
 /// path as the lockscreen's identical helper.
 fn read_arg_str<'a>(body: Option<&'a KdlDocument>, name: &str) -> Option<&'a str> {
     body?.get_arg(name)?.as_string()
+}
+
+/// `session_command "cmd"`. Present but empty or all-whitespace warns and
+/// falls back to `None` (the caller's default) — **Stage 10, M-3**
+/// (docs/REVIEW-v0.1.md). `modules::session::default_list` whitespace-splits
+/// this string, so an empty one produces an empty session list, which makes
+/// `modules::reveal::Reveal::hand_off` cancel *every* login with "No session
+/// command is configured." — a typo greetd itself has no way to warn about,
+/// caught here instead the same way every other bad knob in this file is.
+fn read_session_command(body: Option<&KdlDocument>) -> Option<String> {
+    let value = read_arg_str(body, "session_command")?;
+    if value.trim().is_empty() {
+        eprintln!("saola-greeter: greeter.kdl: session_command is empty — using the default");
+        return None;
+    }
+    Some(value.to_string())
 }
 
 /// `show_sessions`/`show_user_list` as a `bool`. A node present but holding
@@ -399,6 +413,39 @@ mod tests {
         "##;
         let config = GreeterConfig::parse(kdl).expect("well-formed KDL");
         assert_eq!(config.failure_delay, GreeterConfig::default().failure_delay);
+    }
+
+    /// M-3 (docs/REVIEW-v0.1.md): `session_command ""` (or all-whitespace)
+    /// makes `session::default_list` produce an empty session list, which
+    /// makes `hand_off` cancel *every* login attempt with "No session
+    /// command is configured." — a config typo that greetd cannot warn
+    /// about the way it warns about a bad `command`/`user` line. This
+    /// belt-and-braces check catches it at load time instead, the same
+    /// "warn and fall back to the default" treatment every other bad knob
+    /// in this file gets.
+    #[test]
+    fn an_empty_session_command_falls_back_to_the_default_and_warns() {
+        let kdl = r##"
+            greeter {
+                session_command ""
+            }
+        "##;
+        let config = GreeterConfig::parse(kdl).expect("well-formed KDL");
+        assert_eq!(config.session_command, DEFAULT_SESSION_COMMAND);
+    }
+
+    /// Same treatment for a value that is nothing but whitespace —
+    /// `modules::session::default_list` whitespace-splits it, so this is
+    /// exactly as empty as `""` to everything downstream.
+    #[test]
+    fn a_whitespace_only_session_command_falls_back_to_the_default() {
+        let kdl = r##"
+            greeter {
+                session_command "   "
+            }
+        "##;
+        let config = GreeterConfig::parse(kdl).expect("well-formed KDL");
+        assert_eq!(config.session_command, DEFAULT_SESSION_COMMAND);
     }
 
     /// `hide_users` with no node at all leaves the default (empty) list,

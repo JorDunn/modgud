@@ -59,6 +59,24 @@ const MAX_UID: u32 = 60000;
 /// here.
 const AVATAR_MAX_DIMENSION: u32 = 176;
 
+/// **Stage 10, L-2** (docs/REVIEW-v0.1.md): the decode-time width/height cap
+/// `decode_avatar` enforces before it will even attempt to decode. This
+/// runs pre-auth on bytes an unprivileged user chose (`~/.face`, an
+/// `IconFile`), and `image`'s stock `Limits::default()` leaves both of
+/// these unbounded — a decompression bomb merely *errors* rather than
+/// allocating unbounded (`max_alloc` below is what catches that), but a
+/// login surface should not inherit a general-purpose decoder's generous
+/// defaults for input nobody has authenticated yet. 8192 px is far beyond
+/// anything a real avatar photo needs (the on-screen size is 88 px, and
+/// [`AVATAR_MAX_DIMENSION`] downscales to 176 px immediately after).
+const AVATAR_DECODE_MAX_DIMENSION: u32 = 8192;
+
+/// **Stage 10, L-2**: the decode-time allocation cap, tighter than
+/// `image`'s stock 512 MiB default for the same pre-auth reason as
+/// [`AVATAR_DECODE_MAX_DIMENSION`]. 64 MiB is enormously more than any
+/// real avatar photo needs.
+const AVATAR_DECODE_MAX_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Where the passwd fallback reads from. A `const` (not a parameter to
 /// [`discover`]) because there is exactly one real answer on a running
 /// system; the parts that need to vary for tests — [`parse_passwd`] and
@@ -444,7 +462,23 @@ fn to_user(row: Row) -> User {
 /// return `None` — which `Avatar::resolve` treats as "try the next
 /// candidate," never a panic.
 fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
-    let image = image::load_from_memory(bytes).ok()?;
+    // **Stage 10, L-2** (docs/REVIEW-v0.1.md): explicit limits rather than
+    // `image::load_from_memory`'s inherited `Limits::default()` — see
+    // `AVATAR_DECODE_MAX_DIMENSION`/`AVATAR_DECODE_MAX_ALLOC_BYTES`'s doc
+    // comments. `with_guessed_format` must run before `limits` — it
+    // replaces the reader's format, not its limits — and `decode` consumes
+    // the reader, so `limits` has to be the last builder call before it.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    // `Limits` is `#[non_exhaustive]`, so it is built from `default()` and
+    // mutated rather than as a struct literal.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(AVATAR_DECODE_MAX_DIMENSION);
+    limits.max_image_height = Some(AVATAR_DECODE_MAX_DIMENSION);
+    limits.max_alloc = Some(AVATAR_DECODE_MAX_ALLOC_BYTES);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
     let image = if image.width() > AVATAR_MAX_DIMENSION || image.height() > AVATAR_MAX_DIMENSION {
         image.resize(
             AVATAR_MAX_DIMENSION,
@@ -710,6 +744,32 @@ mod tests {
     #[test]
     fn garbage_bytes_fail_to_decode() {
         assert!(decode_avatar(b"not an image").is_none());
+    }
+
+    // ---- L-2 (docs/REVIEW-v0.1.md): explicit decode limits --------------
+    //
+    // `decode_avatar` runs pre-auth, on bytes an unprivileged user chose
+    // (`~/.face`, an `IconFile`) — see this crate's module doc comment.
+    // `image::load_from_memory` inherits `image`'s stock 512 MiB/unbounded-
+    // dimension `Limits::default()`, which is a generous budget for a login
+    // screen. Both cases below decode successfully under that default and
+    // must not once this function sets its own tighter limits.
+
+    #[test]
+    fn an_avatar_wider_than_the_decode_dimension_cap_is_rejected() {
+        // A thin strip — cheap to build (36 KB of pixels) — but wider than
+        // the decode-time cap, so this isolates the width/height limit
+        // from the allocation limit below.
+        assert!(decode_avatar(&tiny_png_bytes(9_000, 1)).is_none());
+    }
+
+    #[test]
+    fn an_avatar_over_the_decode_allocation_cap_is_rejected() {
+        // 4200x4200 RGBA is ~67 MiB raw — both dimensions stay well under
+        // the width/height cap, isolating the allocation limit — and it is
+        // comfortably under `image`'s stock 512 MiB default, so this would
+        // decode successfully without this decoder's own tighter cap.
+        assert!(decode_avatar(&tiny_png_bytes(4_200, 4_200)).is_none());
     }
 
     // ---- Roster/User Debug redaction --------------------------------------

@@ -181,11 +181,23 @@ impl Keyboard {
 }
 
 /// The caps-lock guess, folded forward one keypress: `Named::CapsLock`
-/// flips it outright; an alphabetic character infers it from whether the
+/// flips it outright; a **cased** character infers it from whether the
 /// letter's case agrees with Shift (PLAN.md: `caps = c.is_uppercase() !=
 /// modifiers.shift()`); anything else (a digit, a function key, a
 /// modifier held alone) leaves the guess exactly as it was — there is
 /// nothing in those events to learn from.
+///
+/// **Stage 10, L-3** (docs/REVIEW-v0.1.md): the guard is `is_uppercase() ||
+/// is_lowercase()`, not `is_alphabetic()`. `is_alphabetic()` is also true
+/// for scripts with no case at all — Hebrew, Arabic, Devanagari, Thai, Han,
+/// Hiragana/Katakana — where `is_uppercase()` is always `false`, so PLAN.md's
+/// own formula reduced to `!modifiers.shift()`: "Caps Lock on" would appear
+/// on the very first keystroke of any of those layouts and never clear,
+/// since only a cased letter or a physical `CapsLock` press can change the
+/// guess back. `is_uppercase`/`is_lowercase` are the Unicode
+/// `Uppercase`/`Lowercase` properties, so a caseless letter now falls
+/// through to "nothing to learn from this event" — the same answer digits
+/// and function keys already get.
 ///
 /// Pure function of its arguments — see `tests::CAPS_TABLE` for the case
 /// table this stage's task list asks for.
@@ -193,7 +205,9 @@ fn next_caps(current: bool, key: &Key, modifiers: &Modifiers) -> bool {
     match key {
         Key::Named(Named::CapsLock) => !current,
         Key::Character(text) => match text.chars().next() {
-            Some(ch) if ch.is_alphabetic() => ch.is_uppercase() != modifiers.shift(),
+            Some(ch) if ch.is_uppercase() || ch.is_lowercase() => {
+                ch.is_uppercase() != modifiers.shift()
+            }
             _ => current,
         },
         _ => current,
@@ -394,6 +408,37 @@ mod tests {
         // Defensive: iced's `Key::Character` is a `SmolStr` and could in
         // principle be empty for a dead key or an IME composition event.
         assert!(!next_caps(false, &character(""), &Modifiers::default()));
+    }
+
+    // ---- L-3 (docs/REVIEW-v0.1.md): caseless alphabetic scripts ----------
+    //
+    // `ch.is_alphabetic()` is true for Hebrew, Arabic, Devanagari, Thai, Han
+    // and Hiragana/Katakana characters, none of which have a case — for
+    // those, `ch.is_uppercase()` is always `false`, so the old formula
+    // reduced to `!modifiers.shift()`: "Caps Lock on" would appear on the
+    // very first keystroke of any of those layouts and never clear. The fix
+    // requires a *cased* character (`is_uppercase() || is_lowercase()`), so
+    // a caseless letter falls through to "nothing to learn from this event"
+    // — the same answer digits and function keys already get.
+
+    #[test]
+    fn a_hebrew_letter_leaves_the_guess_exactly_as_it_was() {
+        // א (Hebrew letter Aleph, U+05D0) — alphabetic, caseless.
+        assert!(!next_caps(false, &character("א"), &Modifiers::default()));
+        assert!(next_caps(true, &character("א"), &Modifiers::default()));
+        // Shift held must not flip it either — a caseless letter teaches
+        // this heuristic nothing regardless of modifiers.
+        assert!(!next_caps(false, &character("א"), &Modifiers::SHIFT));
+        assert!(next_caps(true, &character("א"), &Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn a_han_character_leaves_the_guess_exactly_as_it_was() {
+        // 中 (U+4E2D) — alphabetic, caseless.
+        assert!(!next_caps(false, &character("中"), &Modifiers::default()));
+        assert!(next_caps(true, &character("中"), &Modifiers::default()));
+        assert!(!next_caps(false, &character("中"), &Modifiers::SHIFT));
+        assert!(next_caps(true, &character("中"), &Modifiers::SHIFT));
     }
 
     // ---- Layout name gating --------------------------------------------

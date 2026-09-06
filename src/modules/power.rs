@@ -141,6 +141,17 @@ impl PowerAction {
 /// (PLAN.md: "executes on a second click or Enter within 3 s").
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
+/// The shortest gap between arming and confirming that counts as two
+/// deliberate acts (**Stage 10, M-1**: docs/REVIEW-v0.1.md). One Enter
+/// keypress reaches `modules::reveal::Reveal::update` **twice** while a
+/// text field still holds iced's own focus — once from `main.rs`'s global
+/// key listener, once from the field's own `on_submit` (see
+/// `modules::reveal::event_to_message`'s doc comment) — microseconds
+/// apart. A human's second, deliberate press is tens of milliseconds later
+/// at the very least, so this gap absorbs the double-delivery without
+/// touching the two-click UX §7 asks for.
+pub const MIN_CONFIRM_GAP: Duration = Duration::from_millis(250);
+
 /// One action, armed and waiting for a repeat. Held by `modules::reveal::
 /// Reveal` as `Option<Confirm>` — `None` means no button is armed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +172,14 @@ impl Confirm {
     /// Whether [`CONFIRM_WINDOW`] has run out since [`Self::arm`].
     pub fn is_expired(&self, now: Instant) -> bool {
         now.duration_since(self.armed_at) >= CONFIRM_WINDOW
+    }
+
+    /// Whether at least [`MIN_CONFIRM_GAP`] has passed since [`Self::arm`]
+    /// — **Stage 10, M-1**. `modules::reveal::activate_power` requires this
+    /// before honouring a second activation, so iced's own double-delivery
+    /// of one Enter keypress cannot both arm and confirm a power action.
+    pub fn is_ripe(&self, now: Instant) -> bool {
+        now.duration_since(self.armed_at) >= MIN_CONFIRM_GAP
     }
 }
 
@@ -354,6 +373,39 @@ mod tests {
             assert!(!confirm.is_expired(now));
             assert!(confirm.is_expired(now + CONFIRM_WINDOW));
         }
+    }
+
+    // ---- M-1 (docs/REVIEW-v0.1.md): the minimum arm-to-confirm gap -----
+
+    #[test]
+    fn a_freshly_armed_confirm_is_not_yet_ripe() {
+        // This is the exact shape M-1 found: iced delivers one Enter
+        // keypress as two `Message::Submitted`s, microseconds apart. The
+        // first arms; the second must not be able to confirm.
+        let now = t0();
+        let confirm = Confirm::arm(PowerAction::PowerOff, now);
+        assert!(!confirm.is_ripe(now));
+    }
+
+    #[test]
+    fn a_confirm_is_not_ripe_one_tick_before_the_minimum_gap() {
+        let now = t0();
+        let confirm = Confirm::arm(PowerAction::PowerOff, now);
+        assert!(!confirm.is_ripe(now + MIN_CONFIRM_GAP - Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn a_confirm_becomes_ripe_exactly_at_the_minimum_gap() {
+        let now = t0();
+        let confirm = Confirm::arm(PowerAction::PowerOff, now);
+        assert!(confirm.is_ripe(now + MIN_CONFIRM_GAP));
+    }
+
+    #[test]
+    fn a_confirm_stays_ripe_well_past_the_minimum_gap() {
+        let now = t0();
+        let confirm = Confirm::arm(PowerAction::Reboot, now);
+        assert!(confirm.is_ripe(now + CONFIRM_WINDOW));
     }
 
     // ---- Copy ----------------------------------------------------------
