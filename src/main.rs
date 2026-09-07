@@ -131,7 +131,7 @@
 //! # Stage 7: sessions, the "Starting niri…" handoff, session-failed return
 //!
 //! [`Greeter::apply`]'s `Effect::Start` arm finally fills in the Stage 5
-//! `TODO`: it writes `state.kdl` (via the new free function
+//! `TODO`: it writes `state.toml` (via the new free function
 //! [`record_start`]) *before* calling `Backend::start_session`, so a start
 //! that never completes still leaves the timestamp the next boot's
 //! session-failed banner (already wired since Stage 5) reads. `self.config`
@@ -738,7 +738,7 @@ impl Greeter {
     }
 }
 
-/// **Stage 7.** Builds and writes the `Effect::Start` record: `state.kdl`'s
+/// **Stage 7.** Builds and writes the `Effect::Start` record: `state.toml`'s
 /// `last-user`, `last-session` and `last-session-started-at`. Pulled out of
 /// [`Greeter::apply`]'s `Effect::Start` arm into its own free function so
 /// this stage's "the state file is written, with the right fields" claim

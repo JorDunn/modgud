@@ -41,7 +41,9 @@ technical_nouns:
   - word: git
     approved_meaning: The git version-control tool.
   - word: KDL
-    approved_meaning: The config-file language this project's own settings files use.
+    approved_meaning: The config-file language niri's own config file uses.
+  - word: TOML
+    approved_meaning: The TOML config-file language saola-greeter uses.
   - word: mit
     approved_meaning: The MIT software license.
   - word: apache
@@ -72,9 +74,11 @@ technical_nouns:
     inflections: [configs]
   - word: dir
     approved_meaning: A directory, short for directory.
-  - word: greeter.kdl
+  - word: greeter.toml
     approved_meaning: This project's own config file name.
-  - word: state.kdl
+  - word: greeter.kdl
+    approved_meaning: This project's own config file name before it moved to TOML, no longer read.
+  - word: state.toml
     approved_meaning: This project's own state file name, where it remembers the last user and session.
   - word: niri-greeter.kdl
     approved_meaning: This project's own niri config file, the one greetd runs this project's binary under.
@@ -88,17 +92,17 @@ technical_nouns:
     approved_meaning: The environment variable naming the Unix socket path greetd or fake-greetd listens on.
   - word: wallpaper
     approved_meaning: The background image setting, or the image file itself.
-  - word: session_command
+  - word: session-command
     approved_meaning: This project's own config setting naming the command to start after a correct password.
-  - word: show_sessions
+  - word: show-sessions
     approved_meaning: This project's own config setting that turns the session-pill list on or off.
-  - word: show_user_list
+  - word: show-user-list
     approved_meaning: This project's own config setting that turns the user-tile list on or off.
-  - word: hide_users
+  - word: hide-users
     approved_meaning: This project's own config setting naming usernames to leave off the tile list.
-  - word: failure_delay
+  - word: failure-delay
     approved_meaning: This project's own config setting naming the base wait time after a wrong password.
-  - word: state_dir
+  - word: state-dir
     approved_meaning: This project's own config setting naming where the state file and wallpaper cache live.
   - word: niri-session
     approved_meaning: The default session command this project hands to greetd.
@@ -118,9 +122,9 @@ technical_nouns:
   - word: slow
     approved_meaning: A fake-greetd scenario name, a login story with an added wait.
   - word: gdm
-    approved_meaning: An example username in the hide_users setting, another login manager's own service account.
+    approved_meaning: An example username in the hide-users setting, another login manager's own service account.
   - word: sddm
-    approved_meaning: An example username in the hide_users setting, another login manager's own service account.
+    approved_meaning: An example username in the hide-users setting, another login manager's own service account.
   - word: uid
     approved_meaning: A Linux user account's numeric identifier.
   - word: greeter
@@ -589,7 +593,7 @@ technical_nouns:
   - word: usernames
     approved_meaning: The names typed to identify user accounts.
   - word: valid
-    approved_meaning: Correctly formed, said of a file such as one in KDL.
+    approved_meaning: Correctly formed, said of a file such as one in TOML.
   - word: variable
     approved_meaning: A named environment value a process reads at startup.
   - word: visible

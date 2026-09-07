@@ -28,7 +28,7 @@
 //!    no I/O at all, and even the discovery path only ever reads a handful
 //!    of small files under one directory — the same "one small read, not
 //!    worth a `Task`" reasoning `state_file.rs`'s own module doc comment
-//!    gives for reading `state.kdl` synchronously in `boot()`.
+//!    gives for reading `state.toml` synchronously in `boot()`.
 //! 2. Doing this asynchronously would reopen a real race that Stage 4/5's
 //!    `users`/`Roster` design deliberately tolerates only because tiles
 //!    have nothing to submit before the roster arrives: a login submitted

@@ -199,20 +199,20 @@ this even if you do not set saola-greeter as your greeter.
 
 ## Setting it up
 
-saola-greeter reads `/etc/saola/greeter.kdl` once at startup.
+saola-greeter reads `/etc/saola/greeter.toml` once at startup.
 saola-greeter does not watch this file for later changes. Put a
 different file path in the environment variable
-`$SAOLA_GREETER_CONFIG` instead. Every setting below is optional. The whole
-`greeter { }` block is also optional. A missing file, an empty file, and
-a file that sets every value to its default all give one same result.
+`$SAOLA_GREETER_CONFIG` instead. Every setting below is optional. Each
+setting is one key on one line. A missing file, an empty
+file, and a file that sets every value to its default all give one same
+result.
 
-```kdl
-greeter {
-    wallpaper "/usr/share/saola/wallpaper.png"
-    session_command "niri-session"
-    show_sessions false
-}
-// Every other key uses its own default.
+```toml
+wallpaper = "/usr/share/saola/wallpaper.png"
+session-command = "niri-session"
+show-sessions = false
+hide-users = ["gdm", "sddm"]
+# Every other key uses its own default.
 ```
 
 The config key `wallpaper` names the path to the background image. Its
@@ -220,33 +220,33 @@ default is `/usr/share/saola/wallpaper.png`. On a missing or unreadable
 file, saola-greeter falls back to a plain background color, never to an
 error screen.
 
-The config key `session_command` names the command saola-greeter hands to
+The config key `session-command` names the command saola-greeter hands to
 greetd. Its default is `niri-session`. saola-greeter uses this command
-when `show_sessions` is off, or when a session names no command of its
+when `show-sessions` is off, or when a session names no command of its
 own.
 
-The config key `show_sessions` turns the row of session pills on or off.
+The config key `show-sessions` turns the row of session pills on or off.
 Its default is `false`. When on, saola-greeter reads
 `/usr/share/wayland-sessions/*.desktop` for the session list.
 
-The config key `show_user_list` turns the row of user tiles on or off. Its
+The config key `show-user-list` turns the row of user tiles on or off. Its
 default is `true`. A "Not listed?" entry is always present. You can
 always give a username by hand.
 
-The config key `hide_users` names usernames to leave off the tile list.
-Its default names none. This config key adds to saola-greeter's own
-filter, a real login shell and a user ID between 1000 and 60000.
-`hide_users` and `show_user_list` control the tile list only, not who
-can log in. A hidden user can still type their own username into the
-"Not listed?" field to log in. greetd and PAM, not saola-greeter,
-control who can log in.
+The config key `hide-users` names usernames to leave off the tile list.
+Give a list of names. Its default names none. This config key adds to
+saola-greeter's own filter, a real login shell and a user ID between
+1000 and 60000. `hide-users` and `show-user-list` control the tile list
+only, not who can log in. A hidden user can still type their own
+username into the "Not listed?" field to log in. greetd and PAM, not
+saola-greeter, control who can log in.
 
-The config key `failure_delay` names, in seconds, how long
+The config key `failure-delay` names, in seconds, how long
 saola-greeter waits after a wrong password. Its default is `2`.
 saola-greeter waits longer with each further failure in one startup,
 up to five times the base value.
 
-The config key `state_dir` names where saola-greeter keeps its own state
+The config key `state-dir` names where saola-greeter keeps its own state
 file and cached wallpaper. Its default is `/var/lib/saola-greeter`.
 
 A bad file, or one bad setting inside a good file, never stops
@@ -255,13 +255,19 @@ saola-greeter from starting.
 With no config file at all, saola-greeter uses its own defaults, and
 shows no message.
 
-With a file present but not valid KDL, saola-greeter shows one
+With a file present but not valid TOML, saola-greeter shows one
 message. This message names the file and the parse error. saola-greeter
 then falls back to its defaults for every setting.
 
 With one setting's value in the wrong type, saola-greeter shows one
 message that names that setting. Only that setting falls back to its
 default. The rest of the file still applies.
+
+An earlier version of saola-greeter used `/etc/saola/greeter.kdl`. With
+a `greeter.kdl` in place of the `greeter.toml`, saola-greeter shows one
+message that names both files. saola-greeter does not read
+`greeter.kdl`. Put each setting into `greeter.toml` with the key names
+above.
 
 ## Known differences from the style guide
 

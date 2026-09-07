@@ -64,11 +64,30 @@ niri-ipc = "=26.4.0"
 # The JSON-lines codec for niri's event socket, and for parsing greetd's
 # JSON wire responses alongside `greetd_ipc`'s own (de)serialization.
 serde_json = "1"
-# `/etc/saola/greeter.kdl` (`src/config.rs`) and `/var/lib/saola-greeter/
-# state.kdl` (`src/state_file.rs`). Same crate and pinned version as the
-# panel's/lockscreen's KDL parser: the reference Rust KDL implementation,
-# walked by hand rather than through a serde derive.
-kdl = "6.7.1"
+# `/etc/saola/greeter.toml` (`src/config.rs`) and `/var/lib/saola-greeter/
+# state.toml` (`src/state_file.rs`). Survey, 2026-09-06 — the KDL → TOML
+# config migration decided with Jordan; this line replaces `kdl = "6.7.1"`.
+# The family standard set by saola-capture and saola-files is TOML parsed by
+# hand over the crate's own loose document type, and this crate keeps exactly
+# that posture: `config.rs`/`state_file.rs` walk a `toml::Table`
+# (`table.get("session-command")`, `.as_str()`, `.as_bool()`, …) and derive
+# `serde::Deserialize` on *nothing* of ours, so one bad knob degrades alone
+# with its own named warning instead of failing the whole document the way a
+# one-shot derive error would. Options weighed:
+# - `toml` (this pick, resolves **0.9.12**) — gives `toml::Table`/`Value`, the
+#   generic value tree the hand-walk needs. **Pinned at the `0.9` line, not
+#   the newer `1.x`**: `saola-tokens` (via `saola-theme`) already depends on
+#   `toml = "0.9"` and is compiled into this binary regardless, so matching
+#   the line lets Cargo unify onto that one already-resolved crate instead of
+#   building a second major version beside it — `cargo tree -i toml` confirms
+#   a single `toml v0.9.12` node. Adding it here costs zero new crates.
+# - `toml_edit` — format-preserving round-trips. Rejected: nothing here reads
+#   a file back to edit it in place; `state_file.rs` rewrites the whole
+#   document every time, so preserving comments and whitespace buys nothing.
+# Default features. Unlike saola-capture, this crate genuinely uses the
+# `display` feature: `state_file.rs`'s writer renders its `Table` through the
+# `Display` impl, which is what escapes a quote or backslash in a username.
+toml = "0.9"
 # Password buffers (`backend::Password`) are zeroized immediately after
 # `greetd.rs` writes them to the socket (PLAN.md's security invariants) —
 # this is the only crate in the tree that does that zeroing.

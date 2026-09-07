@@ -48,12 +48,12 @@ adds user tiles, a top-right battery + power cluster, and hands off to
 | Battery | Port of the panel module. Always shown when present; glyph + percent; `accent_light` when charging. |
 | Temperature | Not included. Deviation from §7, recorded in README. |
 | Wallpaper | Greeter paints it (lockscreen `wallpaper.rs` port). `wallpaper "/usr/share/saola/wallpaper.png"`. Scrim via `scrim(ScrimKind::LockRest / LockAwake)`. |
-| State | `/var/lib/saola-greeter/state.kdl`: `last-user`, `last-session-started-at`. tmpfiles.d creates the dir `0750 greeter greeter`. |
+| State | `/var/lib/saola-greeter/state.toml`: `last-user`, `last-session-started-at`. tmpfiles.d creates the dir `0750 greeter greeter`. |
 | Handoff | After `start_session` success: title "Starting niri…" then `exit(0)`. If the previous start was < 60 s ago show "Session ended unexpectedly". |
 | Idle | `swayidle -w timeout 300 'niri msg action power-off-monitors'` from the greeter kdl. |
 | Plymouth | Not installed; Arch's `greetd.service` already has `After=plymouth-quit-wait.service`. Drop-in ships optional and untested. |
 | Keyboard | Complete keyboard-only path with the 2 px terracotta focus ring. No other a11y in v0.1; screen-reader gap documented. |
-| Config | KDL at `/etc/saola/greeter.kdl`, `$SAOLA_GREETER_CONFIG` override. |
+| Config | TOML at `/etc/saola/greeter.toml`, `$SAOLA_GREETER_CONFIG` override. (2026-09-06 amendment: was KDL — see CLAUDE.md.) |
 | Dev loop | In-repo scripted fake greetd (`src/bin/fake-greetd.rs`) over a unix socket; nested windowed niri launched as `niri -c contrib/niri-greeter.kdl`. |
 | Theme | Pin `saola-theme-v0.13.0`. Use upstream helpers; never re-derive the lockscreen's local `field_style`/`disc_style`/`awake_scrim`. |
 
@@ -77,14 +77,14 @@ Icon::MarkHorns}`, tokens `screen_title`, `lock_clock`, `lock_date`,
 saola-greeter/
 ├── Cargo.toml                 # bin crate; iced 0.14 [tokio,svg,image,advanced], saola-theme v0.13.0,
 │                              # greetd_ipc [tokio-codec], tokio [net,io-util,time,sync,rt], zbus 5 [tokio],
-│                              # niri-ipc =26.4.0, serde_json, kdl 6.7.1, zeroize, chrono, image, libc
+│                              # niri-ipc =26.4.0, serde_json, toml 0.9, zeroize, chrono, image, libc
 ├── src/
 │   ├── main.rs                # iced app: State/Message, subscription batch, Effect→Task translation, exit
-│   ├── config.rs              # /etc/saola/greeter.kdl ($SAOLA_GREETER_CONFIG) — lockscreen config.rs port
+│   ├── config.rs              # /etc/saola/greeter.toml ($SAOLA_GREETER_CONFIG) — lockscreen config.rs port
 │   ├── backend.rs             # trait Backend + Step + Password (zeroize) + FakeBackend (cfg(test))
 │   ├── greetd.rs              # GreetdBackend: tokio UnixStream at $GREETD_SOCK, one request in flight
 │   ├── wallpaper.rs           # lockscreen wallpaper.rs port; cache under state dir
-│   ├── state_file.rs          # /var/lib/saola-greeter/state.kdl
+│   ├── state_file.rs          # /var/lib/saola-greeter/state.toml
 │   └── modules/
 │       ├── clock.rs           # port; lock_clock + lock_date tokens
 │       ├── battery.rs         # panel port; glyph + percent; theme icons
@@ -329,9 +329,9 @@ subscription batch at lines 693-754, redacting `Debug` at 825-842),
 `wallpaper.rs`, `config.rs`, `modules/clock.rs`; and
 `~/Developer/saola-panel/src/modules/battery.rs`. Stage 2 handoff.
 
-1. `config.rs`: `/etc/saola/greeter.kdl` or `$SAOLA_GREETER_CONFIG`, top-level
-   `greeter { }` node with `wallpaper`, `session_command`, `show_sessions`,
-   `show_user_list`, `hide_users "a" "b"`, `failure_delay`, `state_dir`.
+1. `config.rs`: `/etc/saola/greeter.toml` or `$SAOLA_GREETER_CONFIG`, bare
+   top-level keys `wallpaper`, `session-command`, `show-sessions`,
+   `show-user-list`, `hide-users = ["a", "b"]`, `failure-delay`, `state-dir`.
    Defaults: `/usr/share/saola/wallpaper.png`, `niri-session`, false, true,
    empty, 2, `/var/lib/saola-greeter`. Missing file → defaults; bad values →
    warning + default. Never touch `$HOME` or XDG dirs (greeter's home is `/`).
@@ -387,8 +387,8 @@ Read Architecture, Stage 3 handoff, `~/Developer/saola-theme` at tag v0.13.0:
    Unit-tested with fixture rows.
 3. Avatars via `Avatar::resolve` (icon file → decoded and downscaled to 176 px
    → else initials from `initials_from`).
-4. `state_file.rs`: KDL `state { last-user "jordan"; last-session-started-at
-   1725350000; last-session "niri" }`; `read(dir)` (missing or garbage →
+4. `state_file.rs`: TOML `last-user = "jordan"`, `last-session-started-at =
+   1725350000`, `last-session = "niri"`; `read(dir)` (missing or garbage →
    default) and atomic `write(dir, &State)` (tmp + rename). Tests in a temp
    dir.
 5. Roster loads as a `Task` from `boot()`; `UsersLoaded` stores it. Idle needs
@@ -640,7 +640,7 @@ Read Stage 9 handoff and `docs/REVIEW-v0.1.md`.
 
    Checks: greeter on VT1; wrong password gives terracotta feedback; correct
    password starts `niri-session`; `journalctl -u greetd -b` shows no secrets;
-   `/var/lib/saola-greeter/state.kdl` updated; shutdown asks to confirm then
+   `/var/lib/saola-greeter/state.toml` updated; shutdown asks to confirm then
    powers off. Roll back with the `.bak`.
 4. Commit `fix: security review follow-ups`.
 

@@ -32,6 +32,11 @@ plus the in-repo fake greetd server, `src/bin/fake-greetd.rs`).
 
 ## Architecture
 
+**2026-09-06 amendment (decided with Jordan):** config and state files migrated KDL →
+TOML (`greeter.toml`, `state.toml`), hyphenated keys, matching saola-capture and
+saola-files. PLAN.md's Stage 1/3 text predates this. `contrib/niri-greeter.kdl` is
+niri's own config and stays KDL.
+
 Single binary crate (an app, not a library — no workspace), mirroring saola-lockscreen's
 and saola-panel's layout:
 
@@ -39,13 +44,13 @@ and saola-panel's layout:
 src/
 ├── main.rs                 # iced app: State/Message, subscription batch,
 │                            # Effect→Task translation, exit
-├── config.rs                # /etc/saola/greeter.kdl ($SAOLA_GREETER_CONFIG) —
+├── config.rs                # /etc/saola/greeter.toml ($SAOLA_GREETER_CONFIG) —
 │                            # lockscreen config.rs port
 ├── backend.rs                # trait Backend + Step + Password (zeroize) + FakeBackend (cfg(test))
 ├── greetd.rs                 # GreetdBackend: tokio UnixStream at $GREETD_SOCK, one
 │                            # request in flight
 ├── wallpaper.rs               # lockscreen wallpaper.rs port; cache under state dir
-├── state_file.rs              # /var/lib/saola-greeter/state.kdl
+├── state_file.rs              # /var/lib/saola-greeter/state.toml
 └── modules/
     ├── clock.rs               # port; lock_clock + lock_date tokens
     ├── battery.rs              # panel port; glyph + percent; theme icons
