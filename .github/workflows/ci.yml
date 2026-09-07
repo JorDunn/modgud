@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # System libraries the build links against: xkbcommon (keyboard handling
+  # via winit's Wayland backend) and wayland (wayland-sys, same stack).
+  # Every job that compiles the crate needs these — only fmt gets away
+  # without them. The full set of native links is the `-sys` crates in
+  # Cargo.lock, minus other-platform and pure-FFI ones. (Copied shape from
+  # saola-lockscreen's ci.yml; the set differs — no PAM, greetd owns auth
+  # and greetd_ipc is pure Rust over a unix socket, and zbus is pure Rust.)
+  APT_BUILD_DEPS: libxkbcommon-dev libwayland-dev
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  # No feature matrix here, unlike the lockscreen: this crate has no
+  # `[features]` section at all (CLAUDE.md: no `dev-*` feature exists, and
+  # nested-niri dev testing goes through the in-repo fake-greetd server
+  # instead of a compiled-in bypass). The stricter second clippy line is
+  # CLAUDE.md's "no unwrap/expect on any runtime path" rule — a crash here
+  # can strand a real login.
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $APT_BUILD_DEPS
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $APT_BUILD_DEPS
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $APT_BUILD_DEPS
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+
+  # Regression test for the exit-code invariant (CLAUDE.md, and H-1 in
+  # docs/REVIEW-v0.1.md): exit 0 must mean "a session actually started".
+  # That rests on exactly one `iced::exit()` call site in the crate, exactly
+  # one store of the HANDED_OFF guard immediately before it, and exactly one
+  # load of it in main. The lockscreen's equivalent job asserts a
+  # compile_error! guard; this crate has no cargo feature to guard, so the
+  # invariant is textual and this job counts the sites. If this job ever
+  # goes red, someone added a second exit path or a second producer for the
+  # guard; that is a security finding, not a build problem to "fix" by
+  # loosening the counts.
+  exit-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Assert exactly one iced::exit() call and one HANDED_OFF store/load
+        run: |
+          set -eu
+          exits=$(grep -rE '^\s*iced::exit\(\)' src/ | wc -l)
+          stores=$(grep -r 'HANDED_OFF.store' src/ | wc -l)
+          loads=$(grep -r 'HANDED_OFF.load' src/ | wc -l)
+          echo "iced::exit() call sites: $exits (want 1)"
+          echo "HANDED_OFF.store sites:  $stores (want 1)"
+          echo "HANDED_OFF.load sites:   $loads (want 1)"
+          [ "$exits" -eq 1 ]  || { echo "::error::expected exactly one iced::exit() call site"; exit 1; }
+          [ "$stores" -eq 1 ] || { echo "::error::expected exactly one HANDED_OFF.store"; exit 1; }
+          [ "$loads" -eq 1 ]  || { echo "::error::expected exactly one HANDED_OFF.load"; exit 1; }
+          # And no cargo feature may exist at all (CLAUDE.md's dev-* rule).
+          if grep -q '^\[features\]' Cargo.toml; then
+            echo "::error::Cargo.toml grew a [features] section — see CLAUDE.md's dev-* rule"
+            exit 1
+          fi
