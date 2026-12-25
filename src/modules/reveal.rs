@@ -10,7 +10,7 @@
 //! Authenticating ──Step::Failed──▶ Delaying ──delay elapsed──▶ Creating
 //! {Creating,Authenticating} ──Step::Success──▶ Starting ──Step::Success──▶ Exiting
 //! {Creating,Prompting,Authenticating,Delaying} ──Escape/30 s idle──▶ Cancelling
-//! Cancelling ──any Step──▶ Idle
+//! Cancelling ──last reply owed, or 5 s──▶ Idle
 //! ```
 //!
 //! # The exit-code invariant, and how this module makes it checkable
@@ -410,8 +410,8 @@ pub enum State {
     /// A failed attempt is being waited out before the session is
     /// re-created.
     Delaying,
-    /// `cancel_session` is in flight. Any `Step` at all drops the machine
-    /// to `Idle`.
+    /// `cancel_session` is in flight. Every `Step` is dropped; the last
+    /// reply owed, or [`CANCELLING_TIMEOUT`], takes the machine to `Idle`.
     Cancelling,
     /// `start_session` is in flight.
     Starting,
@@ -938,8 +938,10 @@ impl Reveal {
                 Effect::Respond(None)
             }
             Step::Success => self.hand_off(now),
-            // greetd has destroyed the session; only a fresh
-            // `create_session` can continue. The payload is PAM's own
+            // This session cannot continue; only a fresh `create_session`
+            // can. greetd still holds it, though, and refuses that request
+            // until it gets a `cancel_session`, which nothing sends on this
+            // path yet (issue #15). The payload is PAM's own
             // wording ("pam_authenticate: Authentication failure") and is
             // deliberately **not** shown: §7's copy for this is the
             // countdown below.
@@ -1043,8 +1045,8 @@ impl Reveal {
     }
 
     /// One second of the failure delay. Also the edge that re-creates the
-    /// session once it runs out (greetd destroyed the old one on
-    /// `auth_error`).
+    /// session once it runs out. No `cancel_session` goes first, so greetd,
+    /// which still holds the failed session, refuses it (issue #15).
     fn count_down(&mut self, now: Instant) -> Effect {
         self.expire_rejection(now);
 
@@ -2147,8 +2149,9 @@ mod tests {
             vec![
                 Call::CreateSession("jordan".to_string()),
                 Call::Respond { secret: true },
-                // greetd destroyed the session on auth_error, so the retry
-                // is a fresh `create_session`, never another `respond`.
+                // The failed session cannot continue, so the retry is a
+                // fresh `create_session`, never another `respond`. The real
+                // greetd also wants a `cancel_session` first (issue #15).
                 Call::CreateSession("jordan".to_string()),
             ]
         );

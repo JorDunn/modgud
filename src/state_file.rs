@@ -1,8 +1,8 @@
 //! `/var/lib/midgard-greeter/state.toml` — `last-user` and
 //! `last-session-started-at`.
 //!
-//! Read once in `boot()`; written in exactly one place, the reveal state
-//! machine's `Effect::RecordStart` arm, atomically (tmp file + rename).
+//! Read once in `boot()`; written in exactly one place, `main.rs`'s
+//! `Effect::Start` arm, atomically (tmp file + rename).
 //! `last-session-started-at` backs the "Session ended unexpectedly" message
 //! when a `start_session` handoff returns in under 60 s
 //! (`docs/ARCHITECTURE.md`, "Decisions", Handoff row). The state directory
@@ -39,7 +39,7 @@
 //!   is not a user misconfiguration to warn about, just a boot with no
 //!   memory of the last session, and warning on every boot after would be
 //!   noise for a self-healing condition (the next successful
-//!   `Effect::RecordStart` overwrites it).
+//!   `Effect::Start` overwrites it).
 //! - **A field holds the wrong TOML type** (e.g. `last-user = 42`, an
 //!   integer where a string belongs) → that one field falls back to `None`,
 //!   the rest of the document still loads.
@@ -76,7 +76,7 @@ pub struct State {
     /// `last-user = "jordan"` — the tile-preselection default.
     pub last_user: Option<String>,
     /// `last-session-started-at = 1725350000` — Unix seconds, written the
-    /// instant `Effect::RecordStart` fires (before `start_session` is even
+    /// instant `Effect::Start` is performed (before `start_session` is even
     /// called) so a start that never completes still leaves a timestamp the
     /// next boot can compare against.
     pub last_session_started_at: Option<u64>,

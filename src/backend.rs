@@ -127,13 +127,15 @@ pub enum Step {
     /// the session is ready to `start_session`; after `start_session` it
     /// means greetd will launch the session once this process exits.
     Success,
-    /// `error_type: auth_error` — authentication failed. **greetd has
-    /// destroyed the session**: the next call must be `create_session`, not
-    /// `respond`.
+    /// `error_type: auth_error` — authentication failed. The session cannot
+    /// continue, so `respond` is no longer valid, but **greetd still holds
+    /// it**: it refuses a new `create_session` until it gets a
+    /// `cancel_session`. The reveal machine does not send that cancel yet
+    /// (issue #15).
     Failed(String),
     /// `error_type: error`, a transport or codec failure, or no socket at
-    /// all. The session, if there was one, is gone and the greeter cannot
-    /// assume the socket still works.
+    /// all. The session cannot continue, though greetd may still hold it,
+    /// and the greeter cannot assume the socket still works.
     Unavailable(String),
 }
 

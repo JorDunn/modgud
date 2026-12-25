@@ -176,8 +176,9 @@ fn map_response(response: Response) -> Step {
         },
         Response::Success => Step::Success,
         // `auth_error` is not fatal to the greeter, but it *is* fatal to the
-        // session: greetd has already torn it down, so the reveal machine
-        // must issue a fresh `create_session` rather than another `respond`.
+        // session: another `respond` cannot continue it. greetd still holds
+        // it, though, and refuses a fresh `create_session` until it gets a
+        // `cancel_session` (issue #15).
         Response::Error {
             error_type: ErrorType::AuthError,
             description,
@@ -401,15 +402,17 @@ mod tests {
         );
         assert!(matches!(backend.respond(password()).await, Step::Failed(_)));
 
-        // greetd destroyed the session on `auth_error`: answering again is
-        // not another prompt, it is an error. This is exactly why the reveal
-        // machine re-creates the session after its failure delay.
+        // The session cannot continue after `auth_error`: answering again is
+        // not another prompt, it is an error. This is why the reveal machine
+        // re-creates the session after its failure delay.
         assert!(matches!(
             backend.respond(password()).await,
             Step::Unavailable(_)
         ));
 
-        // And a fresh `create_session` does start over.
+        // And a fresh `create_session` does start over. That is the fake
+        // server's behavior: the real greetd refuses it until it gets a
+        // `cancel_session` (issue #15).
         assert_eq!(
             backend.create_session("jordan".to_string()).await,
             prompt("Password:")

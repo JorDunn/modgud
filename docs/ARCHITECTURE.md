@@ -23,7 +23,7 @@ Binding. Each row is the current behavior.
 | Window | One plain iced 0.14 window. Both the window settings and a niri rule on the app ID `io.nodetwo.Midgard.Greeter` make it fullscreen. No session lock, no layer shell. Close requests are ignored. |
 | Displays | The window opens on one output, which niri picks. The others show niri's plain Ink background, `#0C0A00`. Scaling is iced's job; the laptop lid is niri's. |
 | Sessions | One session by default, from `session-command` (`niri-session`). With `show-sessions = true`, the list comes from `/usr/share/wayland-sessions/*.desktop`, and falls back to `session-command` when that yields nothing. Session pills show only while picking a user, and only when there is more than one session. |
-| Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. With no tiles to show, that field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
+| Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. `show-user-list = false` (default `true`) hides every tile. With no tiles to show, for that reason or any other, the username field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
 | User discovery | AccountsService on the system bus. On any failure, the whole list comes from `/etc/passwd` instead. |
 | Avatars | The AccountsService icon, then `~/.face`, then an initials disc. File size, decoded dimensions and decoder memory are all capped, because this reads user-supplied files before login. |
 | Reveal | At rest: clock and date in the center, battery and power buttons at the top. A click, a tap or any key except Escape wakes the tiles, with the last user preselected. Moving the pointer does not. Enter or a click on a tile starts the conversation. Escape, or 30 seconds without input, returns to rest. The key that woke the screen is never used as password input. |
@@ -88,7 +88,7 @@ pub enum Step {
     Info(String),                            // auth_message info
     Error(String),                           // auth_message error
     Success,                                 // the request succeeded
-    Failed(String),                          // auth_error: greetd has destroyed the session
+    Failed(String),                          // auth_error: authentication failed
     Unavailable(String),                     // any other error, or no usable socket
 }
 pub type StepFuture = Pin<Box<dyn Future<Output = Step> + Send + 'static>>;
@@ -107,6 +107,13 @@ pub trait Backend: Send + Sync + 'static {
     order is the only thing that pairs a reply with its request.
 -   After a transport or codec error the stream is dropped, and every later call
     returns `Unavailable`. A stream with broken framing is never used again.
+-   After `auth_error` the session cannot continue, but greetd 0.10.3 keeps
+    holding it. Until it gets a `cancel_session`, greetd refuses every new
+    `create_session` with a general error, "a session is already being
+    configured", which arrives here as `Unavailable`. Any other error while
+    creating a session or answering a prompt can leave the session held in the
+    same way. A refused `start_session` does not: greetd lets go of the session
+    first. **Modgud does not send that cancel today.** See "Open risks".
 -   `Info` and `Error` ask nothing. The state machine shows the text and answers
     with `Respond(None)`.
 -   The methods do no work until the future is polled. They are called from
@@ -168,14 +175,18 @@ Starting ──any other Step, or 30 s──▶ Selecting, text shown
 -   **Failure delay.** `failure-delay` (2 seconds by default) times the number of
     failed answers since the greeter started, counting at most five. The count
     survives a return to rest. The field stays visible but disabled, with a
-    countdown. The session is then created again, because greetd destroys it on
-    `auth_error`.
+    countdown. When it ends, Modgud sends `create_session` again for the same
+    user, with no `cancel_session` first. greetd 0.10.3 refuses that request; see
+    "Open risks".
+-   **Unexpected replies.** A `Step` that arrives in `Idle` or `Selecting` is
+    ignored, with a warning that names the kind of reply and the state but never
+    the content. `Prompting` and `Delaying` do the same.
 -   **Cancelling.** A cancel does not stop the request before it; it adds a
     second one. `in_flight` counts the replies still owed, and `Cancelling`
     drops each reply and waits for the last one. An `Info` that arrives here is
     dropped, not answered: the cancel is already queued.
--   **No cancel after `start_session`.** greetd allows a cancel only while the
-    session is being configured. If there is no session command to start,
+-   **No cancel after `start_session`.** A cancel reaches only a session that is
+    still being configured. If there is no session command to start,
     the authenticated session is cancelled, not left behind.
 -   **State file.** Read once at boot. Written in one place, `record_start`,
     called from the `Effect::Start` arm before `start_session` is sent, through
@@ -231,12 +242,24 @@ Binding. A change that breaks one of these is a security defect.
 -   **A late reply can be taken for a new one.** The 5-second limit in
     `Cancelling` and the 30-second limit in `Starting` leave with replies still
     owed, and only `Cancelling` checks `in_flight`. If the user then starts
-    another login, the old reply is read as its answer. In one order of events
-    this produces exit 0 without a started session, against invariants 1 and 2.
-    greetd still refuses to start a session that is not authenticated.
+    another login, the old reply is read as its answer, against invariant 2.
+    After the 5-second limit, one order of events ends in exit 0 without a
+    started session, against invariant 1. After the 30-second limit, only a wrong
+    `Effect::Start` for the next user is proven, not a wrong exit. greetd still
+    refuses to start a session that is not authenticated.
+    [#14](https://github.com/JorDunn/modgud/issues/14) covers this.
+-   **A wrong password can block every later login.** greetd still holds the
+    failed session, so it refuses the `create_session` that follows the failure
+    delay. The machine returns to `Selecting`, where nothing sends a cancel, and
+    each new attempt is refused in the same way. An Escape during the failure
+    delay does send the cancel and clears the block. An error that ends
+    `Creating` or `Authenticating` can leave the same block. This comes from
+    reading greetd 0.10.3, not from a run against it. `fake-greetd` drops the
+    session on every error, so no test here shows the problem.
+    [#15](https://github.com/JorDunn/modgud/issues/15) covers this.
 -   **A huge `failure-delay` can panic.** The value has no upper limit, and
-    multiplying it or adding it to the clock can overflow after a wrong
-    password. Only root can set it.
+    adding the delay to the clock after a wrong password can overflow. Only root
+    can set it. [#12](https://github.com/JorDunn/modgud/issues/12) covers this.
 -   **No login through the real greetd is on record**, nor any use of the polkit
     rule as the `greeter` user: a nested niri runs as the developer.
     [#7](https://github.com/JorDunn/modgud/issues/7) covers both.
