@@ -5,7 +5,7 @@
 //
 // logind allows these actions for the active greeter session without this
 // rule. In a virtual machine, with the rule removed and the machine
-// restarted, `pkcheck` allowed power-off, reboot, suspend and their
+// restarted, polkit allowed power-off, reboot, suspend and their
 // `-multiple-sessions` forms, because the greeter's session was active and
 // local (https://github.com/JorDunn/modgud/issues/7).
 //

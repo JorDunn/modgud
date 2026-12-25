@@ -18,7 +18,7 @@
 //! into, so an interactive request would just hang. logind allows these
 //! actions for the active greeter session without any rule of ours: in a
 //! virtual machine, with `contrib/polkit/50-midgard-greeter.rules` removed and
-//! the machine restarted, `pkcheck` allowed power-off, reboot, suspend and
+//! the machine restarted, polkit allowed power-off, reboot, suspend and
 //! their `-multiple-sessions` forms, because the greeter's session was active
 //! and local (<https://github.com/JorDunn/modgud/issues/7>). The rule, which
 //! grants the `greeter` user the same actions outright, is still shipped.
