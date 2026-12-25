@@ -30,13 +30,12 @@ depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader'
 # git: the saola-theme dependency is a git dependency (pinned to a release
 # tag in Cargo.toml), so `cargo fetch` needs git available.
 makedepends=('cargo' 'git')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgname-v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
-# GitHub archives of tag modgud-vX.Y.Z unpack to
-# modgud-modgud-vX.Y.Z (repo name + full tag; the leading-"v"
-# strip GitHub applies to v-prefixed tags doesn't fire here).
-_srcdir="$pkgname-$pkgname-v$pkgver"
+# GitHub drops the leading "v" from the tag in the archive's folder name, so
+# tag vX.Y.Z unpacks to modgud-X.Y.Z.
+_srcdir="$pkgname-$pkgver"
 
 prepare() {
   cd "$_srcdir"

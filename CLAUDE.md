@@ -143,7 +143,7 @@ touched only by Jordan; the security review that had to come first is done
 ## Releases
 
 `release-plz.toml` + `CHANGELOG.md` follow the lockscreen's and panel's setup (Keep a
-Changelog, per-crate GitHub release + `{package}-v{version}` tags, prerelease gate on a
+Changelog, GitHub release + `v{version}` tags, prerelease gate on a
 `-dev` version suffix). `.github/workflows/release-plz.yml` runs release-plz on every push
 to `main`, and does nothing while the version ends in `-dev`. Jordan decides when that
 suffix comes off. Never bump the version or edit `CHANGELOG.md` by hand. The release

@@ -26,12 +26,12 @@ features_always_increment_minor = true
 # `cargo package` (see `.github/workflows/release-plz.yml`).
 # cargo-semver-checks needs a crates.io baseline to diff against — enable if we publish.
 semver_check = false
-# Per-crate GitHub release + tag ({package}-v{version}) when a crate changes.
+# GitHub release + tag (v{version}) when the crate changes.
 git_release_enable = true
-# For a single-crate repo release-plz would default to plain `v{version}` tags;
-# pin the workspace-style name so tags read the same across the Midgard repos
-# (saola-theme-v0.2.0, saola-panel-v0.1.0, saola-lockscreen-v0.1.0, …).
-git_tag_name = "{{ package }}-v{{ version }}"
+# This repo holds one crate, so a package name in the tag would only repeat the
+# repository name. The release workflows and contrib/aur/PKGBUILD depend on this
+# form; it is release-plz's single-crate default, pinned here so they stay true.
+git_tag_name = "v{{ version }}"
 # One CHANGELOG.md per crate, in each crate's directory (release-plz default;
 # this is a single-crate repo, so that's just the one at the repo root).
 changelog_update = true
