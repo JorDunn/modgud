@@ -476,6 +476,14 @@ impl Greeter {
 
             Effect::Cancel(request) => self.converse(request, |backend| backend.cancel_session()),
 
+            // Two independent tasks. `converse` takes the cancel's place in
+            // the queue for greetd before it returns, so the order in which
+            // iced runs them does not matter.
+            Effect::CancelAndFocus(request, field) => Task::batch([
+                self.converse(request, |backend| backend.cancel_session()),
+                iced::widget::operation::focus(field),
+            ]),
+
             Effect::Start {
                 request,
                 username,

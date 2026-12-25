@@ -8,10 +8,24 @@
 //! Authenticating ──Step::Prompt──▶ Prompting              (expired chain, 2FA)
 //! Authenticating ──Step::Info/Error──▶ (auto-ack, stays)  Authenticating
 //! Authenticating ──Step::Failed──▶ Delaying ──delay elapsed──▶ Creating
+//! {Creating,Authenticating,Starting} ──any other error──▶ Selecting
 //! {Creating,Authenticating} ──Step::Success──▶ Starting ──Step::Success──▶ Exiting
 //! {Creating,Prompting,Authenticating,Delaying} ──Escape/30 s idle──▶ Cancelling
 //! Cancelling ──the cancel's own reply, or 5 s──▶ Idle
 //! ```
+//!
+//! # Every login that ends with an error is cancelled
+//!
+//! greetd 0.10.3 keeps holding a session whose login has failed, and refuses
+//! every `create_session` until it gets a `cancel_session`. So the update that
+//! takes an error reply also asks for a cancel: [`Reveal::fail`] for a wrong
+//! password, [`Reveal::abandon_and_release`] for everything else. greetd gets
+//! requests in the order in which they were asked for, so that cancel is always
+//! ahead of the next `create_session`, however soon the user acts.
+//!
+//! No state waits for the reply to such a cancel, and nothing depends on it.
+//! It may be an error, because the process behind the failed session has
+//! usually ended by then. greetd has let go of the session all the same.
 //!
 //! # The exit-code invariant, and how this module makes it checkable
 //!
@@ -201,9 +215,9 @@ const CANCELLING_TIMEOUT: Duration = Duration::from_secs(5);
 /// **M-4**: how long `Starting` waits for `start_session`'s reply before
 /// giving up. Generous — well above any plausible PAM round trip — because
 /// firing early would abandon a handoff that was genuinely still in progress,
-/// which [`Reveal::hand_off`]'s "no cancel after `start_session`" rule means
-/// this crate cannot walk back: greetd may still accept the request later, and
-/// then starts that session by itself (see [`Reveal::check_starting_timeout`]).
+/// which this crate cannot walk back: greetd may still accept the request later,
+/// and then starts that session by itself, and a cancel does not reach it (see
+/// [`Reveal::check_starting_timeout`]).
 const STARTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shown when [`STARTING_TIMEOUT`] runs out with no reply.
@@ -367,7 +381,7 @@ impl std::fmt::Debug for Message {
 /// What [`Reveal::update`] asks `main.rs` to do. See this module's doc
 /// comment for why the machine returns a value instead of an `iced::Task`.
 ///
-/// Each of the four variants that talk to greetd carries the [`RequestId`] of
+/// Each of the five variants that talk to greetd carries the [`RequestId`] of
 /// its one request. The id travels inside the value, so it stays right however
 /// long `main.rs` waits before it acts on the effect.
 pub enum Effect {
@@ -382,6 +396,12 @@ pub enum Effect {
     Respond(RequestId, Option<Password>),
     /// `Backend::cancel_session`.
     Cancel(RequestId),
+    /// [`Effect::Cancel`] and [`Effect::Focus`] together: a login failed, and
+    /// the username field is what the user types into next. One variant because
+    /// `update` returns exactly one effect, and because neither half can wait:
+    /// the cancel has to go out ahead of the next `create_session`, and a field
+    /// without iced's focus loses what is typed.
+    CancelAndFocus(RequestId, iced::advanced::widget::Id),
     /// Record the start and hand off: write `username`/`session_name` to
     /// the state file, then `Backend::start_session(cmd, env)`.
     ///
@@ -425,6 +445,7 @@ impl std::fmt::Debug for Effect {
             Effect::Respond(_, Some(_)) => f.write_str("Respond(Some(<redacted>))"),
             Effect::Respond(_, None) => f.write_str("Respond(None)"),
             Effect::Cancel(_) => f.write_str("Cancel"),
+            Effect::CancelAndFocus(..) => f.write_str("CancelAndFocus(..)"),
             Effect::Start { .. } => f.write_str("Start { .. }"),
             Effect::Power(action) => write!(f, "Power({action:?})"),
             Effect::Exit => f.write_str("Exit"),
@@ -562,6 +583,15 @@ pub struct Reveal {
     /// reply (`Creating`, `Authenticating`, `Cancelling`, `Starting`) is
     /// entered by sending a request, which makes every older one stale.
     newest_request: RequestId,
+    /// The cancel that was sent because a login failed, until greetd answers
+    /// it. [`Self::update`] takes its reply out before any state sees it, so
+    /// that an error in it cannot be read as news about the next login.
+    ///
+    /// One is enough. A second one follows only after another login has failed,
+    /// and greetd answers in order, so the first was answered before that. If
+    /// iced still delivered that answer late, it would be dropped like any
+    /// other reply to an older request.
+    cleanup_cancel: Option<RequestId>,
 }
 
 impl Reveal {
@@ -612,6 +642,7 @@ impl Reveal {
             power_error: None,
             in_flight: 0,
             newest_request: RequestId(0),
+            cleanup_cancel: None,
         }
     }
 
@@ -660,6 +691,12 @@ impl Reveal {
         // started session.
         if let Message::Step(request, step) = &message {
             self.in_flight = self.in_flight.saturating_sub(1);
+            // Success or error, greetd has let go of the failed session. There
+            // is nothing to do and nothing to report.
+            if self.cleanup_cancel == Some(*request) {
+                self.cleanup_cancel = None;
+                return Effect::None;
+            }
             if *request != self.newest_request {
                 return self.ignore_step(step);
             }
@@ -820,9 +857,9 @@ impl Reveal {
             // M-4: the watchdog. If `start_session`'s reply never shows up
             // at all, `Starting` must not sit on "Starting niri…" forever.
             (State::Starting, Message::Tick) => self.check_starting_timeout(now),
-            // No cancel after `start_session`: greetd accepts one, but it
-            // reaches only a session that is still being configured, so it
-            // would do nothing.
+            // No cancel while `start_session` is unanswered: greetd accepts
+            // one, but it reaches only a session that is still being
+            // configured, so it would do nothing.
             (State::Starting, _) => Effect::None,
 
             // ---- Exiting ---------------------------------------------
@@ -958,7 +995,7 @@ impl Reveal {
             // guess to slow down — it is an account greetd will not
             // configure (an unknown user, a locked one). Back to the tiles
             // with the reason.
-            Step::Failed(copy) | Step::Unavailable(copy) => self.abandon(copy, now),
+            Step::Failed(copy) | Step::Unavailable(copy) => self.abandon_and_release(copy, now),
         }
     }
 
@@ -973,15 +1010,12 @@ impl Reveal {
                 Effect::Respond(self.new_request(), None)
             }
             Step::Success => self.hand_off(now),
-            // This session cannot continue; only a fresh `create_session`
-            // can. greetd still holds it, though, and refuses that request
-            // until it gets a `cancel_session`, which nothing sends on this
-            // path yet (issue #15). The payload is PAM's own
-            // wording ("pam_authenticate: Authentication failure") and is
-            // deliberately **not** shown: §7's copy for this is the
-            // countdown below.
+            // This session cannot continue; only a fresh one can. The
+            // payload is PAM's own wording ("pam_authenticate: Authentication
+            // failure") and is deliberately **not** shown: §7's copy for this
+            // is the countdown below.
             Step::Failed(_) => self.fail(now),
-            Step::Unavailable(copy) => self.abandon(copy, now),
+            Step::Unavailable(copy) => self.abandon_and_release(copy, now),
         }
     }
 
@@ -1049,6 +1083,11 @@ impl Reveal {
     /// greetd refused the handoff. The session is gone, so the only way
     /// forward is a fresh `create_session` — see refinement 3 in this
     /// module's doc comment.
+    ///
+    /// greetd lets go of the session before it answers with an error, so the
+    /// cancel finds nothing to do. It goes out all the same, to keep one rule
+    /// for every error. It cannot hurt a session that did start: a cancel
+    /// reaches only one that is still being configured.
     fn start_failed(&mut self, step: Step, now: Instant) -> Effect {
         let copy = match step {
             Step::Failed(copy) | Step::Unavailable(copy) | Step::Info(copy) | Step::Error(copy) => {
@@ -1059,10 +1098,15 @@ impl Reveal {
             Step::Prompt { text, .. } => text,
             Step::Success => return Effect::None,
         };
-        self.abandon(copy, now)
+        self.abandon_and_release(copy, now)
     }
 
-    /// A wrong answer: wait out an escalating delay, then re-create.
+    /// A wrong answer: release the failed session at once, wait out an
+    /// escalating delay, then create a new one.
+    ///
+    /// The cancel goes out now rather than when the delay ends, so greetd is
+    /// free however the user leaves this state. Its reply arrives during the
+    /// delay and changes neither the countdown nor the message.
     fn fail(&mut self, now: Instant) -> Effect {
         self.failures = self.failures.saturating_add(1);
         let delay = failure_delay(self.base_failure_delay, self.failures);
@@ -1077,12 +1121,12 @@ impl Reveal {
         self.rejected_until = Some(now + REJECTED_FOR);
         self.message = Some(countdown_copy(delay));
         self.state = State::Delaying;
-        Effect::None
+        Effect::Cancel(self.release_session())
     }
 
     /// One second of the failure delay. Also the edge that re-creates the
-    /// session once it runs out. No `cancel_session` goes first, so greetd,
-    /// which still holds the failed session, refuses it (issue #15).
+    /// session once it runs out. [`Self::fail`] has already asked greetd to let
+    /// go of the failed one.
     fn count_down(&mut self, now: Instant) -> Effect {
         self.expire_rejection(now);
 
@@ -1169,11 +1213,10 @@ impl Reveal {
 
     /// **M-4.** `Starting`'s watchdog: if `start_session`'s reply never
     /// arrives, "Starting niri…" must not sit on screen forever with no key
-    /// arrives, "Starting niri…" must not sit on screen forever with no key
     /// that does anything. Returns to `Selecting`, never `Idle`, and without a
-    /// `cancel_session`: greetd takes the session out of the slot that a
-    /// cancel empties as soon as it handles `start_session`, so a cancel sent
-    /// now is accepted and does nothing.
+    /// `cancel_session`. greetd would accept one, but it would do nothing:
+    /// `start_session` takes the session out of the slot that a cancel
+    /// empties, and the cancel would wait in the queue behind it.
     ///
     /// That also means the start cannot be taken back. If greetd accepts it
     /// after all, its reply is dropped here, greetd refuses every new login
@@ -1190,8 +1233,30 @@ impl Reveal {
         }
     }
 
-    /// Back to the tiles with a message: greetd said no, or said nothing
-    /// usable, and the conversation has to start over.
+    /// Asks for the cancel that makes greetd let go of a failed session. The
+    /// caller puts the id into the effect it returns.
+    fn release_session(&mut self) -> RequestId {
+        let request = self.new_request();
+        self.cleanup_cancel = Some(request);
+        request
+    }
+
+    /// greetd ended the login with an error: back to the tiles with a message,
+    /// and release the session that greetd may still hold. Every error reply
+    /// that does not lead to [`Self::fail`] comes through here.
+    fn abandon_and_release(&mut self, copy: String, now: Instant) -> Effect {
+        let effect = self.abandon(copy, now);
+        let request = self.release_session();
+        match effect {
+            Effect::Focus(field) => Effect::CancelAndFocus(request, field),
+            // `abandon` asks for the focus or for nothing.
+            _ => Effect::Cancel(request),
+        }
+    }
+
+    /// Back to the tiles with a message; the conversation has to start over.
+    /// Sends no cancel, so a caller that got an error from greetd wants
+    /// [`Self::abandon_and_release`].
     fn abandon(&mut self, copy: String, now: Instant) -> Effect {
         self.clear_secret();
         self.prompt = None;
@@ -1979,6 +2044,8 @@ mod tests {
 
     use super::*;
     use crate::backend::{Backend, Call, FakeBackend};
+    use crate::fake_server::testing::instant;
+    use crate::fake_server::{Config, Progress, Reply, Scenario, Session as FakeSession, Slots};
     use crate::modules::session::{self, Session};
     use crate::modules::users::{Roster, User};
     use saola_theme::avatar::Avatar;
@@ -2061,7 +2128,9 @@ mod tests {
                         self.backend.create_session(username).await
                     }
                     Effect::Respond(_, response) => self.backend.respond(response).await,
-                    Effect::Cancel(_) => self.backend.cancel_session().await,
+                    Effect::Cancel(_) | Effect::CancelAndFocus(..) => {
+                        self.backend.cancel_session().await
+                    }
                     Effect::Start { cmd, env, .. } => self.backend.start_session(cmd, env).await,
                 };
                 effect = self.reveal.update(self.reply(step), self.now);
@@ -2189,6 +2258,7 @@ mod tests {
                     text: "Password:".to_string(),
                 },
                 Step::Failed("pam_authenticate: Authentication failure".to_string()),
+                Step::Success, // the cancel's own reply
                 // The re-created session's prompt.
                 Step::Prompt {
                     secret: true,
@@ -2224,8 +2294,9 @@ mod tests {
                 Call::CreateSession("jordan".to_string()),
                 Call::Respond { secret: true },
                 // The failed session cannot continue, so the retry is a
-                // fresh `create_session`, never another `respond`. The real
-                // greetd also wants a `cancel_session` first (issue #15).
+                // fresh `create_session`, never another `respond`. greetd
+                // refuses it unless the failed one is cancelled first.
+                Call::CancelSession,
                 Call::CreateSession("jordan".to_string()),
             ]
         );
@@ -2276,6 +2347,7 @@ mod tests {
                     text: "Password:".to_string(),
                 },
                 Step::Failed("no".to_string()),
+                Step::Success, // the cancel's own reply
                 Step::Prompt {
                     secret: true,
                     text: "Password:".to_string(),
@@ -3783,23 +3855,12 @@ mod tests {
 
     // ---- Late replies, through the real `GreetdBackend` and a socket -----
 
-    /// The two session slots of greetd 0.10.3 that a client can reach
-    /// (`ContextInner` in its `context.rs`). They belong to greetd as a whole,
-    /// not to a connection.
-    #[derive(Debug, Default, Clone, PartialEq)]
-    struct Slots {
-        /// The user being logged in, and whether PAM has accepted them.
-        configuring: Option<(String, bool)>,
-        /// The user whose session starts once the greeter has gone.
-        scheduled: Option<String>,
-    }
-
     /// A greetd that handles one request per permit, so a test decides how
-    /// late each reply is. Unlike `fake_server`, it keeps greetd's rules for
-    /// the slots: a second `create_session` is refused while one is held.
+    /// late each reply is. What it answers comes from `fake_server`, which
+    /// keeps greetd's rules for held sessions.
     struct LateGreetd {
         permits: Arc<tokio::sync::Semaphore>,
-        slots: Arc<std::sync::Mutex<Slots>>,
+        session: Arc<std::sync::Mutex<FakeSession>>,
         path: std::path::PathBuf,
         task: tokio::task::JoinHandle<()>,
     }
@@ -3813,75 +3874,40 @@ mod tests {
 
     impl LateGreetd {
         fn start() -> Self {
+            Self::with_config(instant(Scenario::PasswordOk))
+        }
+
+        fn with_config(cfg: Config) -> Self {
             use greetd_ipc::codec::TokioCodec;
 
             let path = crate::fake_server::testing::temp_socket_path();
             let listener = tokio::net::UnixListener::bind(&path).expect("bind");
             let permits = Arc::new(tokio::sync::Semaphore::new(0));
-            let slots = Arc::new(std::sync::Mutex::new(Slots::default()));
-            let (gate, state) = (Arc::clone(&permits), Arc::clone(&slots));
+            let session = Arc::new(std::sync::Mutex::new(FakeSession::new(cfg)));
+            let (gate, state) = (Arc::clone(&permits), Arc::clone(&session));
             let task = tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.expect("accept");
                 while let Ok(request) = greetd_ipc::Request::read_from(&mut stream).await {
                     gate.acquire().await.expect("open gate").forget();
-                    let response = Self::handle(&mut state.lock().expect("slots"), request);
+                    let (_, response) = state.lock().expect("session").handle(request);
                     response.write_to(&mut stream).await.expect("reply");
                 }
             });
             LateGreetd {
                 permits,
-                slots,
+                session,
                 path,
                 task,
             }
         }
 
-        /// `client_handler` in greetd's `server.rs`, over [`Slots`].
-        fn handle(slots: &mut Slots, request: greetd_ipc::Request) -> greetd_ipc::Response {
-            use greetd_ipc::{AuthMessageType, ErrorType, Request, Response};
-
-            let refuse = |why: &str| Response::Error {
-                error_type: ErrorType::Error,
-                description: why.to_string(),
-            };
-            match request {
-                Request::CreateSession { .. } if slots.configuring.is_some() => {
-                    refuse("a session is already being configured")
-                }
-                Request::CreateSession { .. } if slots.scheduled.is_some() => {
-                    refuse("a session is already scheduled")
-                }
-                Request::CreateSession { username } => {
-                    slots.configuring = Some((username, false));
-                    Response::AuthMessage {
-                        auth_message_type: AuthMessageType::Secret,
-                        auth_message: "Password:".to_string(),
-                    }
-                }
-                Request::PostAuthMessageResponse { .. } => match &mut slots.configuring {
-                    Some((_, ready)) => {
-                        *ready = true;
-                        Response::Success
-                    }
-                    None => refuse("no session under configuration"),
-                },
-                Request::StartSession { .. } => match slots.configuring.take() {
-                    Some((username, true)) => {
-                        slots.scheduled = Some(username);
-                        Response::Success
-                    }
-                    Some((_, false)) => refuse("session is not ready"),
-                    None => refuse("no session active"),
-                },
-                Request::CancelSession => {
-                    slots.configuring = None;
-                    Response::Success
-                }
-            }
+        fn slots(&self) -> Slots {
+            self.session.lock().expect("session").slots()
         }
 
-        fn slots(&self) -> Slots {
-            self.slots.lock().expect("slots").clone()
+        /// Replaces what greetd answers in the logins that follow.
+        fn play(&self, replies: Vec<Reply>) {
+            self.session.lock().expect("session").play(replies);
         }
 
         /// Lets greetd handle one more request, and waits for the reply that
@@ -3902,7 +3928,9 @@ mod tests {
         let (request, reply) = match effect {
             Effect::CreateSession(request, username) => (request, backend.create_session(username)),
             Effect::Respond(request, response) => (request, backend.respond(response)),
-            Effect::Cancel(request) => (request, backend.cancel_session()),
+            Effect::Cancel(request) | Effect::CancelAndFocus(request, _) => {
+                (request, backend.cancel_session())
+            }
             Effect::Start {
                 request, cmd, env, ..
             } => (request, backend.start_session(cmd, env)),
@@ -3946,7 +3974,7 @@ mod tests {
         let late = greetd.answer(respond).await;
         assert_eq!(
             greetd.slots().configuring,
-            Some(("alice".to_string(), true))
+            Some(("alice".to_string(), Progress::Ready))
         );
         let effect = reveal.update(late, now);
         assert_eq!(format!("{effect:?}"), "None", "alice's reply was acted on");
@@ -3965,7 +3993,10 @@ mod tests {
         // Bob gets his own prompt, and must give his own password.
         let _ = reveal.update(greetd.answer(create).await, now);
         assert_eq!(reveal.state, State::Prompting);
-        assert_eq!(greetd.slots().configuring, Some(("bob".to_string(), false)));
+        assert_eq!(
+            greetd.slots().configuring,
+            Some(("bob".to_string(), Progress::Asking))
+        );
 
         // The rest of bob's login works, and the exit is his.
         let typed = Message::Changed(Password::new(PASSWORD.to_string()));
@@ -4029,7 +4060,10 @@ mod tests {
         let _ = reveal.update(greetd.answer(current).await, now);
         assert_eq!(reveal.state, State::Prompting);
         assert_eq!(reveal.message_line(), None);
-        assert_eq!(greetd.slots().configuring, Some(("bob".to_string(), false)));
+        assert_eq!(
+            greetd.slots().configuring,
+            Some(("bob".to_string(), Progress::Asking))
+        );
     }
 
     #[tokio::test]
@@ -4080,6 +4114,393 @@ mod tests {
             .reveal
             .update(Message::Step(newer, Step::Success), harness.now);
         assert_eq!(harness.reveal.state, State::Idle);
+    }
+
+    // ---- After a failed login (issue #15), through a socket --------------
+
+    /// A machine, the real [`crate::greetd::GreetdBackend`] and a server with
+    /// greetd's rules, joined the way `main.rs` joins them.
+    struct Login {
+        greetd: LateGreetd,
+        backend: crate::greetd::GreetdBackend,
+        reveal: Reveal,
+        now: Instant,
+        effects: Vec<String>,
+    }
+
+    impl Login {
+        /// Two users, alice and bob, on the tile list. greetd answers at once.
+        async fn new(cfg: Config) -> Self {
+            let greetd = LateGreetd::with_config(cfg);
+            greetd.permits.add_permits(1_000);
+            let backend = crate::greetd::GreetdBackend::connect_at(&greetd.path)
+                .await
+                .expect("connect");
+            let now = Instant::now();
+            let mut reveal = Reveal::new(&GreeterConfig::default(), &SavedState::default(), now, 0);
+            reveal.set_users(roster(&["alice", "bob"]));
+            let mut login = Login {
+                greetd,
+                backend,
+                reveal,
+                now,
+                effects: Vec::new(),
+            };
+            login.send(Message::Woke).await;
+            login
+        }
+
+        /// Delivers one message, and then every reply it leads to.
+        async fn send(&mut self, message: Message) {
+            let mut effect = self.reveal.update(message, self.now);
+            for _ in 0..32 {
+                self.effects.push(format!("{effect:?}"));
+                if matches!(effect, Effect::None | Effect::Focus(_) | Effect::Exit) {
+                    return;
+                }
+                let reply = send_to_greetd(&self.backend, effect).await.expect("reply");
+                effect = self.reveal.update(reply, self.now);
+            }
+            panic!("the effect chain did not settle");
+        }
+
+        async fn choose(&mut self, index: usize) {
+            self.send(Message::TileChosen(Choice::User(index))).await;
+        }
+
+        async fn answer(&mut self, value: &str) {
+            let typed = Password::new(value.to_string());
+            self.send(Message::Changed(typed)).await;
+            self.send(Message::Submitted).await;
+        }
+
+        /// Waits until the failure delay is over, and lets the timer notice.
+        async fn sit_out_the_delay(&mut self) {
+            assert_eq!(self.reveal.state, State::Delaying);
+            self.now = self.reveal.delay_until.expect("a delay");
+            self.send(Message::FailureDelayElapsed).await;
+        }
+
+        /// The login ended well, for `user`: one start, one exit, no other.
+        fn assert_logged_in(&self, user: &str, why: &str) {
+            let count = |name: &str| self.effects.iter().filter(|e| *e == name).count();
+            assert_eq!(
+                self.greetd.slots(),
+                Slots {
+                    configuring: None,
+                    scheduled: Some(user.to_string()),
+                },
+                "{why}: {:?} on screen after {:?}",
+                self.reveal.message,
+                self.effects
+            );
+            assert_eq!(count("Start { .. }"), 1, "{why}: {:?}", self.effects);
+            assert_eq!(count("Exit"), 1, "{why}: {:?}", self.effects);
+            assert_eq!(self.reveal.state, State::Exiting, "{why}");
+        }
+    }
+
+    /// The two ways in which greetd can answer the cancel of a failed login.
+    fn either_cancel_reply(scenario: Scenario) -> [Config; 2] {
+        [false, true].map(|cancel_error| Config {
+            cancel_error,
+            ..instant(scenario)
+        })
+    }
+
+    #[tokio::test]
+    async fn a_right_password_after_wrong_ones_logs_in() {
+        for cfg in either_cancel_reply(Scenario::PasswordOk) {
+            let why = format!("cancel_error: {}", cfg.cancel_error);
+            let mut login = Login::new(cfg).await;
+            login.choose(0).await;
+            for _ in 0..2 {
+                login.answer("wrong").await;
+                login.sit_out_the_delay().await;
+            }
+
+            login.answer(PASSWORD).await;
+
+            login.assert_logged_in("alice", &why);
+        }
+    }
+
+    #[tokio::test]
+    async fn another_user_can_log_in_after_a_wrong_password() {
+        for cfg in either_cancel_reply(Scenario::PasswordOk) {
+            let why = format!("cancel_error: {}", cfg.cancel_error);
+            let mut login = Login::new(cfg).await;
+            login.choose(0).await;
+            login.answer("wrong").await;
+            assert_eq!(login.reveal.state, State::Delaying);
+
+            login.send(Message::Dismissed).await;
+            login.send(Message::Woke).await;
+            login.choose(1).await;
+            login.answer(PASSWORD).await;
+
+            login.assert_logged_in("bob", &why);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_login_works_whichever_request_failed() {
+        let ask = || Reply::Prompt {
+            secret: true,
+            text: "Password:".to_string(),
+        };
+        let info = || Reply::Info("Place your finger on the reader".to_string());
+        let auth_error = || Reply::AuthError("pam_authenticate: no".to_string());
+        let error = || Reply::Error("the session worker ended".to_string());
+        // Each one ends alice's login with an error. She answers every prompt.
+        let failures = [
+            ("create, auth_error", vec![auth_error()]),
+            ("create, error", vec![error()]),
+            ("ack, auth_error", vec![info(), auth_error()]),
+            ("ack, error", vec![info(), error()]),
+            ("answer, auth_error", vec![ask(), auth_error()]),
+            ("answer, error", vec![ask(), error()]),
+            (
+                "second answer, auth_error",
+                vec![ask(), ask(), auth_error()],
+            ),
+            ("second answer, error", vec![ask(), ask(), error()]),
+            ("ack after answer, error", vec![ask(), info(), error()]),
+        ];
+
+        for (name, replies) in failures {
+            for cfg in either_cancel_reply(Scenario::PasswordOk) {
+                let why = format!("{name}, cancel_error: {}", cfg.cancel_error);
+                let mut login = Login::new(cfg).await;
+                login.greetd.play(replies.clone());
+                login.choose(0).await;
+                while login.reveal.state == State::Prompting {
+                    login.answer(PASSWORD).await;
+                }
+                if login.reveal.state == State::Delaying {
+                    // Escape and wake are the way back to the tiles.
+                    login.send(Message::Dismissed).await;
+                    login.send(Message::Woke).await;
+                }
+                assert_eq!(login.reveal.state, State::Selecting, "{why}");
+
+                login.greetd.play(vec![ask(), Reply::VerifyPassword]);
+                login.choose(1).await;
+                login.answer(PASSWORD).await;
+
+                login.assert_logged_in("bob", &why);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_login_works_after_a_refused_start() {
+        let mut login = Login::new(Config {
+            start_error: Some("the session worker ended".to_string()),
+            ..instant(Scenario::PasswordOk)
+        })
+        .await;
+        login.choose(0).await;
+        login.answer(PASSWORD).await;
+        assert_eq!(login.reveal.state, State::Selecting);
+        assert_eq!(
+            login.reveal.message_line(),
+            Some("the session worker ended")
+        );
+        assert_eq!(login.greetd.slots(), Slots::default());
+        // What follows must be bob's own start and exit.
+        assert!(!login.effects.iter().any(|effect| effect == "Exit"));
+        login.effects.clear();
+
+        login
+            .greetd
+            .session
+            .lock()
+            .expect("session")
+            .cfg
+            .start_error = None;
+        login.choose(1).await;
+        login.answer(PASSWORD).await;
+
+        login.assert_logged_in("bob", "after a refused start");
+    }
+
+    /// Alice has given a wrong password, and greetd has not answered the cancel
+    /// that followed. Returns that cancel, still on its way.
+    async fn fail_with_the_cancel_unanswered(
+        login: &mut Login,
+    ) -> tokio::task::JoinHandle<Message> {
+        login.choose(0).await;
+        let typed = Password::new("wrong".to_string());
+        login.send(Message::Changed(typed)).await;
+        let effect = login.reveal.update(Message::Submitted, login.now);
+        let refused = send_to_greetd(&login.backend, effect).await.expect("reply");
+        // From here on greetd answers only when the test lets it.
+        login.greetd.permits.forget_permits(usize::MAX);
+        let effect = login.reveal.update(refused, login.now);
+        assert_eq!(format!("{effect:?}"), "Cancel");
+        assert_eq!(login.reveal.state, State::Delaying);
+        send_to_greetd(&login.backend, effect)
+    }
+
+    #[tokio::test]
+    async fn a_failure_delay_that_ends_before_the_cancel_is_answered_still_retries() {
+        for cfg in either_cancel_reply(Scenario::PasswordOk) {
+            let why = format!("cancel_error: {}", cfg.cancel_error);
+            let mut login = Login::new(cfg).await;
+            let cancel = fail_with_the_cancel_unanswered(&mut login).await;
+
+            login.now = login.reveal.delay_until.expect("a delay");
+            let effect = login.reveal.update(Message::FailureDelayElapsed, login.now);
+            let create = send_to_greetd(&login.backend, effect);
+            assert_eq!(login.reveal.message_line(), Some(STILL_BUSY_COPY));
+
+            // The cancel's reply, an error or not, says nothing about the
+            // retry that is now waiting.
+            let reply = login.greetd.answer(cancel).await;
+            assert_eq!(login.greetd.slots(), Slots::default(), "{why}");
+            let effect = login.reveal.update(reply, login.now);
+            assert_eq!(format!("{effect:?}"), "None", "{why}");
+            assert_eq!(login.reveal.state, State::Creating, "{why}");
+            assert_eq!(login.reveal.message_line(), None, "{why}");
+
+            let reply = login.greetd.answer(create).await;
+            let _ = login.reveal.update(reply, login.now);
+            assert_eq!(login.reveal.state, State::Prompting, "{why}");
+            login.greetd.permits.add_permits(1_000);
+            login.answer(PASSWORD).await;
+            login.assert_logged_in("alice", &why);
+        }
+    }
+
+    #[tokio::test]
+    async fn another_user_chosen_before_the_cancel_is_answered_gets_their_own_login() {
+        for cfg in either_cancel_reply(Scenario::PasswordOk) {
+            let why = format!("cancel_error: {}", cfg.cancel_error);
+            let mut login = Login::new(cfg).await;
+            let cleanup = fail_with_the_cancel_unanswered(&mut login).await;
+
+            // Escape sends a cancel of its own. The older reply must not end
+            // `Cancelling` in its place.
+            let effect = login.reveal.update(Message::Dismissed, login.now);
+            let escape = send_to_greetd(&login.backend, effect);
+            let reply = login.greetd.answer(cleanup).await;
+            let _ = login.reveal.update(reply, login.now);
+            assert_eq!(login.reveal.state, State::Cancelling, "{why}");
+            let reply = login.greetd.answer(escape).await;
+            let _ = login.reveal.update(reply, login.now);
+            assert_eq!(login.reveal.state, State::Idle, "{why}");
+
+            login.greetd.permits.add_permits(1_000);
+            login.send(Message::Woke).await;
+            login.choose(1).await;
+            assert_eq!(
+                login.greetd.slots().configuring,
+                Some(("bob".to_string(), Progress::Asking)),
+                "{why}"
+            );
+            login.answer(PASSWORD).await;
+            login.assert_logged_in("bob", &why);
+        }
+    }
+
+    // ---- After a failed login, the machine alone --------------------------
+
+    #[tokio::test]
+    async fn the_reply_to_a_cleanup_cancel_changes_nothing_the_user_sees() {
+        // What the user does after a wrong password, before the reply.
+        for later in ["nothing", "escape", "retry"] {
+            for (name, _) in every_message(RequestId(0)) {
+                if !name.starts_with("Step(") {
+                    continue;
+                }
+                let mut harness = Harness::new(password_ok(), &["jordan"]);
+                drive_to(&mut harness, State::Delaying).await;
+                let cleanup = harness.reveal.newest_request;
+                let _ = match later {
+                    "escape" => harness.reveal.update(Message::Dismissed, harness.now),
+                    "retry" => {
+                        harness.advance(Duration::from_secs(2));
+                        harness
+                            .reveal
+                            .update(Message::FailureDelayElapsed, harness.now)
+                    }
+                    _ => Effect::None,
+                };
+                let before = (
+                    harness.reveal.state,
+                    harness.reveal.message.clone(),
+                    harness.reveal.delay_until,
+                    harness.reveal.rejected_until,
+                );
+
+                let (_, reply) = every_message(cleanup)
+                    .into_iter()
+                    .find(|(candidate, _)| *candidate == name)
+                    .expect("the same message");
+                let effect = harness.reveal.update(reply, harness.now);
+
+                let why = format!("{later}, {name}");
+                assert_eq!(format!("{effect:?}"), "None", "{why}");
+                let after = (
+                    harness.reveal.state,
+                    harness.reveal.message.clone(),
+                    harness.reveal.delay_until,
+                    harness.reveal.rejected_until,
+                );
+                assert_eq!(before, after, "{why}");
+                assert_eq!(harness.reveal.cleanup_cancel, None, "{why}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_goes_out_for_every_error_reply_and_never_for_a_started_session() {
+        for state in [State::Creating, State::Authenticating, State::Starting] {
+            for username_field in [false, true] {
+                for (name, message) in every_message(newest_request_in(state).await) {
+                    let mut harness = Harness::new(password_ok(), &["jordan"]);
+                    drive_to(&mut harness, state).await;
+                    harness.reveal.username_field_open = username_field;
+
+                    let effect = harness.reveal.update(message, harness.now);
+
+                    let cancels = matches!(effect, Effect::Cancel(_) | Effect::CancelAndFocus(..));
+                    let failed = ["Step(Failed)", "Step(Unavailable)"].contains(&name);
+                    if failed {
+                        assert!(cancels, "{state:?} + {name}: {effect:?}");
+                    } else if state == State::Starting && !name.starts_with("Step(") {
+                        // Nothing the user or a timer does while the start is
+                        // unanswered.
+                        assert!(!cancels, "{state:?} + {name}: {effect:?}");
+                    } else if name == "Step(Success)" {
+                        assert!(!cancels, "{state:?} + {name}: {effect:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_typed_username_gets_the_cancel_and_the_focus() {
+        let mut harness = Harness::new([], &["jordan"]);
+        harness.send(Message::Woke).await;
+        harness.send(Message::TileChosen(Choice::NotListed)).await;
+        harness
+            .send(Message::UsernameChanged("ada".to_string()))
+            .await;
+        let _ = harness.reveal.update(Message::Submitted, harness.now);
+
+        let effect = harness.reveal.update(
+            harness.reply(Step::Unavailable("no".to_string())),
+            harness.now,
+        );
+
+        match effect {
+            Effect::CancelAndFocus(_, field) => assert!(field == username_input_id()),
+            other => panic!("expected a cancel and the focus, got {other:?}"),
+        }
+        assert_eq!(harness.reveal.message.as_deref(), Some("no"));
     }
 
     #[tokio::test]

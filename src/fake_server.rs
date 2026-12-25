@@ -24,11 +24,21 @@
 //! # Scripts
 //!
 //! A [`Scenario`] compiles to a `Vec<Beat>` — the replies the server sends,
-//! in order, one per request that advances the conversation. `create_session`
-//! resets the script and sends beat 0; each `post_auth_message_response`
-//! sends the next. Timing is data ([`Beat::delay`]) rather than a hard-coded
+//! in order, one per request that advances the conversation. An accepted
+//! `create_session` resets the script and sends beat 0; each
+//! `post_auth_message_response` sends the next. Timing is data ([`Beat::delay`]) rather than a hard-coded
 //! `sleep`, which is what lets the tests run the "slow" and "fingerprint"
 //! scenarios without waiting five and three seconds.
+//!
+//! # Held sessions
+//!
+//! Which requests are allowed when follows greetd 0.10.3 ([`Slots`]): it holds
+//! at most one session that is being logged in, **also after that login has
+//! failed**, and refuses every `create_session` until a `cancel_session`
+//! releases it. One thing differs. The real slots belong to greetd as a whole;
+//! here every connection gets its own. greetd ends together with its greeter,
+//! so one connection here stands for one run of greetd, and a developer can
+//! restart the greeter without restarting this server.
 
 use std::path::Path;
 use std::time::Duration;
@@ -38,14 +48,19 @@ use greetd_ipc::{AuthMessageType, ErrorType, Request, Response};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// What this server answers when a request arrives with no session under
-/// configuration — after an `auth_error`, after a `cancel_session`, or once
-/// authentication has already succeeded.
-///
-/// The real greetd differs after an error: it keeps holding the failed
-/// session, and refuses a new `create_session` until it gets a
-/// `cancel_session`. This server does not copy that yet (issue #15).
-const NO_SESSION: &str = "no active session";
+/// greetd's wording for a `create_session` while it still holds a session.
+const ALREADY_CONFIGURING: &str = "a session is already being configured";
+
+/// greetd's wording for a `create_session` after an accepted `start_session`.
+const ALREADY_SCHEDULED: &str = "a session is already scheduled";
+
+/// greetd's wording for an answer that arrives with no session held.
+const NO_SESSION: &str = "no session under configuration";
+
+/// What a cancel is answered with under [`Config::cancel_error`]. In greetd the
+/// process behind a failed session has usually ended by then, so passing the
+/// cancel on to it fails. The session is released all the same.
+const CANCEL_FAILED: &str = "i/o error: Connection refused (os error 111)";
 
 /// What `password-wrong` always answers, and what `password-ok` answers when
 /// the client sends the wrong password. Copied from what `pam_unix` actually
@@ -62,9 +77,8 @@ pub enum Scenario {
     /// Secret prompt, then success if the answer matches `--password`, and
     /// an `auth_error` if it does not. The everyday development scenario.
     PasswordOk,
-    /// Secret prompt, then `auth_error` no matter what was typed. This
-    /// server then drops the session, so a fresh `create_session` starts
-    /// over. The real greetd wants a `cancel_session` first (issue #15).
+    /// Secret prompt, then `auth_error` no matter what was typed. The failed
+    /// session stays held until a `cancel_session`.
     PasswordWrong,
     /// The PAM "your password has expired" chain: prompt, info, then three
     /// more secret prompts, then success.
@@ -132,9 +146,9 @@ pub enum Reply {
     Prompt { secret: bool, text: String },
     /// `auth_message` of type `info`.
     Info(String),
-    /// `error_type: auth_error`. Ends this server's session.
+    /// `error_type: auth_error`. The login has failed; the session stays held.
     AuthError(String),
-    /// `error_type: error`. Ends this server's session.
+    /// `error_type: error`. Holds the session just like [`Reply::AuthError`].
     Error(String),
     /// `success`.
     Success,
@@ -170,6 +184,11 @@ pub struct Config {
     /// Held before `fingerprint-info`'s final success, simulating the time
     /// the reader takes. 3 s by default.
     pub info_delay: Duration,
+    /// Answer the cancel of a *failed* session with an error, as greetd does
+    /// when the process behind that session has already ended.
+    pub cancel_error: bool,
+    /// Refuse every `start_session` with this text. Only tests set it.
+    pub start_error: Option<String>,
     /// Set by tests that want to assert on what `start_session` carried.
     /// `None` in the binary, which prints to stdout instead.
     pub start_tx: Option<UnboundedSender<StartRequest>>,
@@ -182,6 +201,8 @@ impl Default for Config {
             password: "hunter2".to_string(),
             reply_delay: Duration::ZERO,
             info_delay: Duration::from_secs(3),
+            cancel_error: false,
+            start_error: None,
             start_tx: None,
         }
     }
@@ -238,7 +259,7 @@ pub fn script(cfg: &Config) -> Vec<Beat> {
 
 pub const USAGE: &str = "\
 usage: fake-greetd [--scenario NAME] [--password PW]
-                   [--reply-delay-ms N] [--info-delay-ms N]
+                   [--reply-delay-ms N] [--info-delay-ms N] [--cancel-error]
 
 Serves the greetd IPC protocol on the socket named by $GREETD_SOCK, one
 client at a time. Never talks to the real greetd.
@@ -248,6 +269,8 @@ client at a time. Never talks to the real greetd.
   --password PW         the answer password-ok accepts (default: hunter2)
   --reply-delay-ms N    delay before every reply (default: 5000 for slow, else 0)
   --info-delay-ms N     delay before fingerprint-info's success (default: 3000)
+  --cancel-error        answer the cancel of a failed login with an error, as
+                        greetd can; the session is released all the same
   -h, --help            this message";
 
 /// What the command line asked for.
@@ -286,6 +309,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Strin
                 cfg.reply_delay = parse_millis(&take()?)?;
                 reply_delay_given = true;
             }
+            "--cancel-error" => cfg.cancel_error = true,
             "--info-delay-ms" => cfg.info_delay = parse_millis(&take()?)?,
             other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
         }
@@ -363,7 +387,7 @@ pub async fn serve(listener: UnixListener, cfg: Config) {
 /// never by content) and the connection is dropped, leaving [`serve`] free to
 /// accept the next one.
 pub async fn serve_connection(mut stream: UnixStream, cfg: &Config) {
-    let mut session = Session::new(cfg);
+    let mut session = Session::new(cfg.clone());
 
     loop {
         let request = match Request::read_from(&mut stream).await {
@@ -377,29 +401,7 @@ pub async fn serve_connection(mut stream: UnixStream, cfg: &Config) {
             }
         };
 
-        let (delay, response) = match request {
-            Request::CreateSession { username } => {
-                eprintln!("fake-greetd: create_session for {username:?}");
-                session.restart();
-                session.advance(None)
-            }
-            // The answer is never logged or printed, here or anywhere else
-            // in this file: a fake server is exactly where a bad habit about
-            // password handling would take root.
-            Request::PostAuthMessageResponse { response } => session.advance(response.as_deref()),
-            Request::StartSession { cmd, env } => {
-                println!("fake-greetd: start_session cmd={cmd:?} env={env:?}");
-                if let Some(tx) = &cfg.start_tx {
-                    let _ = tx.send(StartRequest { cmd, env });
-                }
-                (cfg.reply_delay, Response::Success)
-            }
-            Request::CancelSession => {
-                eprintln!("fake-greetd: cancel_session");
-                session.active = false;
-                (cfg.reply_delay, Response::Success)
-            }
-        };
+        let (delay, response) = session.handle(request);
 
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
@@ -412,98 +414,171 @@ pub async fn serve_connection(mut stream: UnixStream, cfg: &Config) {
     }
 }
 
-/// One client's position in the script.
-struct Session {
-    password: String,
-    reply_delay: Duration,
+/// How far the login in [`Slots::configuring`] has come.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// The conversation is going on.
+    Asking,
+    /// The user is logged in, and `start_session` is allowed.
+    Ready,
+    /// The login ended with this error. The session is still held, and greetd
+    /// repeats the error for every further answer.
+    Failed(Reply),
+}
+
+/// The two session slots of greetd 0.10.3 that a client can reach
+/// (`ContextInner` in its `context.rs`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Slots {
+    /// The user being logged in. While this is `Some`, greetd refuses
+    /// `create_session`; only `start_session` and `cancel_session` empty it.
+    pub configuring: Option<(String, Progress)>,
+    /// The user whose session starts once the greeter has gone. A cancel does
+    /// not reach it.
+    pub scheduled: Option<String>,
+}
+
+/// One client's login conversation: greetd's rules for [`Slots`], with a
+/// [`script`] in place of PAM.
+pub struct Session {
+    pub cfg: Config,
     beats: Vec<Beat>,
     next: usize,
-    /// False before the first `create_session`, and again as soon as the
-    /// session ends — on an error, on a cancel, or once the script runs out
-    /// (which is what "authentication already succeeded" looks like here).
-    active: bool,
+    slots: Slots,
 }
 
 impl Session {
-    fn new(cfg: &Config) -> Self {
+    pub fn new(cfg: Config) -> Self {
         Session {
-            password: cfg.password.clone(),
-            reply_delay: cfg.reply_delay,
-            beats: script(cfg),
+            beats: script(&cfg),
+            cfg,
             next: 0,
-            active: false,
+            slots: Slots::default(),
         }
     }
 
-    /// `create_session` always starts over, even mid-conversation — which is
-    /// what the greeter relies on after an `auth_error`. The real greetd
-    /// refuses it while it still holds a session (issue #15).
-    fn restart(&mut self) {
-        self.next = 0;
-        self.active = true;
+    /// What greetd's `client_handler` does with one request (its `server.rs`).
+    pub fn handle(&mut self, request: Request) -> (Duration, Response) {
+        let pace = self.cfg.reply_delay;
+        match request {
+            Request::CreateSession { username } => {
+                eprintln!("fake-greetd: create_session for {username:?}");
+                if self.slots.configuring.is_some() {
+                    return (pace, refusal(ALREADY_CONFIGURING));
+                }
+                if self.slots.scheduled.is_some() {
+                    return (pace, refusal(ALREADY_SCHEDULED));
+                }
+                self.next = 0;
+                self.slots.configuring = Some((username, Progress::Asking));
+                self.advance(None)
+            }
+            // The answer is never logged or printed, here or anywhere else
+            // in this file: a fake server is exactly where a bad habit about
+            // password handling would take root.
+            Request::PostAuthMessageResponse { response } => self.advance(response.as_deref()),
+            Request::StartSession { cmd, env } => (pace, self.start(cmd, env)),
+            Request::CancelSession => {
+                eprintln!("fake-greetd: cancel_session");
+                (pace, self.cancel())
+            }
+        }
     }
 
     /// Consumes the next beat and turns it into a wire response.
     fn advance(&mut self, answer: Option<&str>) -> (Duration, Response) {
-        if !self.active {
-            return (self.reply_delay, no_session());
+        let pace = self.cfg.reply_delay;
+        let Some((_, progress)) = &mut self.slots.configuring else {
+            return (pace, refusal(NO_SESSION));
+        };
+        match progress {
+            Progress::Asking => {}
+            Progress::Ready => return (pace, refusal("session has no pending questions")),
+            Progress::Failed(error) => return (pace, wire(error.clone())),
         }
-
         let Some(beat) = self.beats.get(self.next).cloned() else {
-            self.active = false;
-            return (self.reply_delay, no_session());
+            return (pace, refusal("the script has no more replies"));
         };
         self.next += 1;
 
-        let response = match beat.reply {
-            Reply::Prompt { secret, text } => Response::AuthMessage {
-                auth_message_type: if secret {
-                    AuthMessageType::Secret
-                } else {
-                    AuthMessageType::Visible
-                },
-                auth_message: text,
-            },
-            Reply::Info(text) => Response::AuthMessage {
-                auth_message_type: AuthMessageType::Info,
-                auth_message: text,
-            },
-            Reply::Success => Response::Success,
-            Reply::AuthError(description) => {
-                self.active = false;
-                Response::Error {
-                    error_type: ErrorType::AuthError,
-                    description,
-                }
-            }
-            Reply::Error(description) => {
-                self.active = false;
-                Response::Error {
-                    error_type: ErrorType::Error,
-                    description,
-                }
-            }
-            Reply::VerifyPassword => {
-                if answer == Some(self.password.as_str()) {
-                    Response::Success
-                } else {
-                    self.active = false;
-                    Response::Error {
-                        error_type: ErrorType::AuthError,
-                        description: AUTH_FAILURE.to_string(),
-                    }
-                }
-            }
+        // Settle the one reply that depends on the answer first, so what
+        // follows sees only plain replies.
+        let reply = match beat.reply {
+            Reply::VerifyPassword if answer == Some(self.cfg.password.as_str()) => Reply::Success,
+            Reply::VerifyPassword => Reply::AuthError(AUTH_FAILURE.to_string()),
+            other => other,
         };
+        match &reply {
+            Reply::Success => *progress = Progress::Ready,
+            Reply::AuthError(_) | Reply::Error(_) => *progress = Progress::Failed(reply.clone()),
+            Reply::Prompt { .. } | Reply::Info(_) | Reply::VerifyPassword => {}
+        }
+        (beat.delay, wire(reply))
+    }
 
-        (beat.delay, response)
+    /// greetd takes the session out of its slot before anything else, so a
+    /// start that is refused releases the session too.
+    fn start(&mut self, cmd: Vec<String>, env: Vec<String>) -> Response {
+        match self.slots.configuring.take() {
+            None => refusal("no session active"),
+            Some((_, Progress::Asking)) => refusal("session is not ready"),
+            Some((_, Progress::Failed(error))) => wire(error),
+            Some((username, Progress::Ready)) => {
+                if let Some(description) = &self.cfg.start_error {
+                    return refusal(description);
+                }
+                println!("fake-greetd: start_session cmd={cmd:?} env={env:?}");
+                if let Some(tx) = &self.cfg.start_tx {
+                    let _ = tx.send(StartRequest { cmd, env });
+                }
+                self.slots.scheduled = Some(username);
+                Response::Success
+            }
+        }
+    }
+
+    /// Empties the slot, whatever the reply says. With nothing to cancel, also
+    /// after a successful start, greetd answers `success` and does nothing.
+    fn cancel(&mut self) -> Response {
+        match self.slots.configuring.take() {
+            Some((_, Progress::Failed(_))) if self.cfg.cancel_error => refusal(CANCEL_FAILED),
+            _ => Response::Success,
+        }
     }
 }
 
-fn no_session() -> Response {
+/// A plain [`Reply`] as it goes over the wire.
+fn wire(reply: Reply) -> Response {
+    match reply {
+        Reply::Prompt { secret, text } => Response::AuthMessage {
+            auth_message_type: if secret {
+                AuthMessageType::Secret
+            } else {
+                AuthMessageType::Visible
+            },
+            auth_message: text,
+        },
+        Reply::Info(text) => Response::AuthMessage {
+            auth_message_type: AuthMessageType::Info,
+            auth_message: text,
+        },
+        Reply::Success => Response::Success,
+        Reply::AuthError(description) => Response::Error {
+            error_type: ErrorType::AuthError,
+            description,
+        },
+        Reply::Error(description) => refusal(&description),
+        // `Session::advance` has already settled it. Failing is the safe
+        // answer should it ever get here.
+        Reply::VerifyPassword => refusal(AUTH_FAILURE),
+    }
+}
+
+/// A general error, which is how greetd answers a request it does not allow.
+fn refusal(description: &str) -> Response {
     Response::Error {
         error_type: ErrorType::Error,
-        description: NO_SESSION.to_string(),
+        description: description.to_string(),
     }
 }
 
@@ -565,6 +640,24 @@ pub mod testing {
         let listener = bind(&path).expect("bind the fake greetd socket");
         let handle = tokio::spawn(serve(listener, cfg));
         FakeServer { path, handle }
+    }
+
+    impl Session {
+        pub fn slots(&self) -> Slots {
+            self.slots.clone()
+        }
+
+        /// Replaces the script, for conversations no [`Scenario`] has. Takes
+        /// effect at the next accepted `create_session`.
+        pub fn play(&mut self, replies: Vec<Reply>) {
+            self.beats = replies
+                .into_iter()
+                .map(|reply| Beat {
+                    delay: Duration::ZERO,
+                    reply,
+                })
+                .collect();
+        }
     }
 
     /// A config with every delay switched off — the default for tests that
@@ -665,6 +758,12 @@ mod tests {
     fn an_explicit_reply_delay_overrides_the_slow_default() {
         let cfg = run(&["--scenario", "slow", "--reply-delay-ms", "10"]);
         assert_eq!(cfg.reply_delay, Duration::from_millis(10));
+    }
+
+    #[test]
+    fn a_cancel_is_answered_with_an_error_only_on_request() {
+        assert!(!run(&[]).cancel_error);
+        assert!(run(&["--cancel-error"]).cancel_error);
     }
 
     #[test]
@@ -788,7 +887,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_wrong_password_ends_the_session_until_it_is_created_again() {
+    async fn a_wrong_password_holds_the_session_until_it_is_cancelled() {
         let server = start(instant(Scenario::PasswordOk));
         let mut client = UnixStream::connect(&server.path).await.expect("connect");
 
@@ -814,9 +913,9 @@ mod tests {
             }
         ));
 
-        // This server dropped the session: answering again is an error, not
-        // another prompt.
-        let orphan = exchange(
+        // The failed session cannot continue: another answer, even the right
+        // one, gets the same error again.
+        let again = exchange(
             &mut client,
             Request::PostAuthMessageResponse {
                 response: Some("hunter2".to_string()),
@@ -824,19 +923,81 @@ mod tests {
         )
         .await;
         assert!(matches!(
-            orphan,
-            Response::Error { error_type: ErrorType::Error, ref description } if description == NO_SESSION
+            again,
+            Response::Error {
+                error_type: ErrorType::AuthError,
+                ..
+            }
         ));
 
-        // A fresh create_session restarts the script on the same connection.
-        let again = exchange(
-            &mut client,
-            Request::CreateSession {
+        // It is still held, so there is no room for a new one.
+        let create = || Request::CreateSession {
+            username: "jordan".to_string(),
+        };
+        let blocked = exchange(&mut client, create()).await;
+        assert!(matches!(
+            blocked,
+            Response::Error { error_type: ErrorType::Error, ref description }
+                if description == ALREADY_CONFIGURING
+        ));
+
+        // Only a cancel releases it.
+        exchange(&mut client, Request::CancelSession).await;
+        let fresh = exchange(&mut client, create()).await;
+        assert!(matches!(fresh, Response::AuthMessage { .. }));
+    }
+
+    #[test]
+    fn a_cancel_answered_with_an_error_still_releases_the_session() {
+        let mut session = Session::new(Config {
+            cancel_error: true,
+            ..instant(Scenario::PasswordOk)
+        });
+        session.play(vec![Reply::Error("the worker ended".to_string())]);
+        let create = || Request::CreateSession {
+            username: "jordan".to_string(),
+        };
+        session.handle(create());
+        assert!(session.slots().configuring.is_some());
+
+        let (_, reply) = session.handle(Request::CancelSession);
+
+        assert!(matches!(reply, Response::Error { .. }));
+        assert_eq!(session.slots(), Slots::default());
+        // With nothing left to cancel, the next one succeeds.
+        let (_, reply) = session.handle(Request::CancelSession);
+        assert!(matches!(reply, Response::Success));
+    }
+
+    #[test]
+    fn a_cancel_does_not_reach_a_started_session_but_a_refused_start_lets_go() {
+        let log_in = |cfg: Config| {
+            let mut session = Session::new(cfg);
+            session.handle(Request::CreateSession {
                 username: "jordan".to_string(),
-            },
-        )
-        .await;
-        assert!(matches!(again, Response::AuthMessage { .. }));
+            });
+            session.handle(Request::PostAuthMessageResponse {
+                response: Some("hunter2".to_string()),
+            });
+            let (_, reply) = session.handle(Request::StartSession {
+                cmd: vec!["niri-session".to_string()],
+                env: vec![],
+            });
+            (session, reply)
+        };
+
+        let (mut session, reply) = log_in(instant(Scenario::PasswordOk));
+        assert!(matches!(reply, Response::Success));
+        let (_, reply) = session.handle(Request::CancelSession);
+        assert!(matches!(reply, Response::Success));
+        assert_eq!(session.slots().scheduled.as_deref(), Some("jordan"));
+
+        let (session, reply) = log_in(Config {
+            start_error: Some("no".to_string()),
+            ..instant(Scenario::PasswordOk)
+        });
+        assert!(matches!(reply, Response::Error { .. }));
+        assert_eq!(session.slots(), Slots::default());
     }
 
     #[tokio::test]
@@ -869,6 +1030,17 @@ mod tests {
         };
         let server = start(cfg);
         let mut client = UnixStream::connect(&server.path).await.expect("connect");
+        // greetd starts only a session that is logged in.
+        for request in [
+            Request::CreateSession {
+                username: "jordan".to_string(),
+            },
+            Request::PostAuthMessageResponse {
+                response: Some("hunter2".to_string()),
+            },
+        ] {
+            exchange(&mut client, request).await;
+        }
 
         let response = exchange(
             &mut client,
