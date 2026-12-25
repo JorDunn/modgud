@@ -136,10 +136,12 @@ A VM counts as throwaway only when all of these are true:
 - It runs under the normal user account. Starting it needs no `sudo` on the host.
 - It shares no host folder, device or credential. Its accounts, passwords and SSH keys
   are made up for the test.
-- Every port that the VM or QEMU opens on the host listens on `127.0.0.1` only. That
-  includes forwarded ports, remote screens and a QEMU control socket that uses TCP.
-- The guest does not use services on the host. QEMU's default network lets a guest reach the
-  host's loopback address through `10.0.2.2`.
+- Its network ports are open on `127.0.0.1` only. That includes forwarded ports, remote
+  screens and any QEMU control port.
+- It is never on a bridged or tap network, so no other machine can reach it.
+- The guest does not use services on the host, except name lookups through QEMU's own
+  network. That network also lets a guest reach the host's loopback address through
+  `10.0.2.2`: do not use it.
 
 When you use one:
 
