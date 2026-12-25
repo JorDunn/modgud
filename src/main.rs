@@ -229,7 +229,7 @@ fn main() -> ExitCode {
             // `Ok(())`, which becomes process exit 0.
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
-                application_id: "midgard-greeter".to_string(),
+                application_id: "io.nodetwo.Midgard.Greeter".to_string(),
                 ..Default::default()
             },
             ..Default::default()

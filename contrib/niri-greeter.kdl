@@ -17,7 +17,9 @@ layout {
 }
 
 window-rule {
-    match app-id="midgard-greeter"
+    // A regex, so the dots are escaped. Keep it in step with
+    // `application_id` in src/main.rs.
+    match app-id=r#"^io\.nodetwo\.Midgard\.Greeter$"#
     open-fullscreen true
 }
 
