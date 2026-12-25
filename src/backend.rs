@@ -130,8 +130,7 @@ pub enum Step {
     /// `error_type: auth_error` — authentication failed. The session cannot
     /// continue, so `respond` is no longer valid, but **greetd still holds
     /// it**: it refuses a new `create_session` until it gets a
-    /// `cancel_session`. The reveal machine does not send that cancel yet
-    /// (issue #15).
+    /// `cancel_session`, which the reveal machine sends after every error.
     Failed(String),
     /// `error_type: error`, a transport or codec failure, or no socket at
     /// all. The session cannot continue, though greetd may still hold it,
@@ -176,8 +175,10 @@ pub trait Backend: Send + Sync + 'static {
     /// including errors.
     fn respond(&self, response: Option<Password>) -> StepFuture;
 
-    /// Abandon the session under configuration. After a `start_session` that
-    /// greetd accepted, it succeeds and does nothing.
+    /// Abandon the session under configuration, also one whose login has
+    /// already failed. Such a cancel may be answered with an error; greetd has
+    /// released the session all the same. After a `start_session` that greetd
+    /// accepted, it succeeds and does nothing.
     fn cancel_session(&self) -> StepFuture;
 
     /// Hand off: greetd runs `cmd` with `env` added to PAM's environment,

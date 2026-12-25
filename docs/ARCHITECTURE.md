@@ -113,13 +113,15 @@ pub trait Backend: Send + Sync + 'static {
     closing the first does not cancel its session.
 -   After a transport or codec error the stream is dropped, and every later call
     returns `Unavailable`. A stream with broken framing is never used again.
--   After `auth_error` the session cannot continue, but greetd 0.10.3 keeps
-    holding it. Until it gets a `cancel_session`, greetd refuses every new
-    `create_session` with a general error, "a session is already being
-    configured", which arrives here as `Unavailable`. Any other error while
-    creating a session or answering a prompt can leave the session held in the
-    same way. A refused `start_session` does not: greetd lets go of the session
-    first. **Modgud does not send that cancel today.** See "Open risks".
+-   After an error the session cannot continue, but greetd 0.10.3 keeps
+    holding it. That goes for `auth_error` and for any other error, while
+    creating a session or answering a prompt. Until it gets a `cancel_session`,
+    greetd refuses every new `create_session` with a general error, "a session
+    is already being configured", which arrives here as `Unavailable`. A refused
+    `start_session` does not hold it: greetd lets go of the session first.
+-   So a `cancel_session` follows every error that ends a login. Its own reply
+    may be an error too, because greetd's process for that session has usually
+    ended by then. greetd has released the session all the same.
 -   `Info` and `Error` ask nothing. The state machine shows the text and answers
     with `Respond(None)`.
 -   The methods take a place in the queue for the socket at once, and do
@@ -163,9 +165,9 @@ Creating, Authenticating:
     Step::Prompt ─────────▶ Prompting
     Step::Info, Error ────▶ same state, text shown        (Respond(None))
     Step::Success ────────▶ Starting                      (Start)
-    Step::Unavailable ────▶ Selecting, text shown
-Creating ──Step::Failed──▶ Selecting, text shown
-Authenticating ──Step::Failed──▶ Delaying
+    Step::Unavailable ────▶ Selecting, text shown         (Cancel)
+Creating ──Step::Failed──▶ Selecting, text shown          (Cancel)
+Authenticating ──Step::Failed──▶ Delaying                 (Cancel)
 
 Prompting ──Enter──▶ Authenticating                       (Respond(password))
 Delaying ──delay over──▶ Creating, same user              (CreateSession)
@@ -175,8 +177,12 @@ Creating, Prompting, Authenticating, Delaying
 Cancelling ──reply to the cancel, or 5 s──▶ Idle
 
 Starting ──Step::Success──▶ Exiting                       (Exit, process exit 0)
-Starting ──any other Step, or 30 s──▶ Selecting, text shown
+Starting ──any other Step──▶ Selecting, text shown        (Cancel)
+Starting ──30 s──▶ Selecting, text shown
 ```
+
+Where a `(Cancel)` leads to `Selecting` and the username field is open, the
+effect is `CancelAndFocus`, which also puts the keyboard in that field.
 
 -   **The field is disabled while a response is in flight.** `Info` and `Error`
     keep the machine in `Authenticating`, so a second answer cannot be sent.
@@ -186,13 +192,18 @@ Starting ──any other Step, or 30 s──▶ Selecting, text shown
     failed answers since the greeter started, counting at most five. The count
     survives a return to rest. The field stays visible but disabled, with a
     countdown. When it ends, Modgud sends `create_session` again for the same
-    user, with no `cancel_session` first. greetd 0.10.3 refuses that request; see
-    "Open risks".
+    user.
+-   **A failed login is cancelled at once.** The update that takes the error
+    also asks for the `cancel_session`, so it is in the queue ahead of the next
+    `create_session`, whatever the user does next. No state waits for its reply.
+    `update` drops that reply before any state sees it, with no warning, also
+    when it is an error. It does not change the message or the failure delay.
 -   **Late replies.** Only the reply to the newest request can change anything.
     `update` drops a reply to an older one before any state sees it. A reply to
     the newest request that arrives in `Idle`, `Selecting`, `Prompting` or
     `Delaying` is ignored too. Both give a warning that names the kind of reply
-    and the state but never the content.
+    and the state but never the content. Only the reply to the cancel of a
+    failed login gives no warning.
 -   **Cancelling.** A cancel does not stop the request before it; it adds a
     second one. The reply to the first is stale by then and is dropped, so an
     `Info` that arrives here is not answered. The reply to the cancel ends the
@@ -206,12 +217,13 @@ Starting ──any other Step, or 30 s──▶ Selecting, text shown
     the old password after the user has left. The cancel is already in the queue
     ahead of the next `create_session`, so that session is gone before the next
     login begins, and greetd refuses a `create_session` while it holds one.
--   **No cancel after `start_session`.** A cancel reaches only a session that is
-    still being configured; greetd accepts a later one, and it does nothing. So
-    a start that greetd accepts after the 30-second limit cannot be taken back:
-    greetd refuses new logins, ends the greeter about five seconds later, and
-    starts the session of the user who logged in. If there is no session command to start,
-    the authenticated session is cancelled, not left behind.
+-   **A cancel does not undo `start_session`.** A cancel reaches only a session
+    that is still being configured. greetd accepts a later one, and it does
+    nothing, so Modgud sends none while a start is unanswered. A start that
+    greetd accepts after the 30-second limit cannot be taken back: greetd
+    refuses new logins, ends the greeter about five seconds later, and starts
+    the session of the user who logged in. If there is no session command to
+    start, the authenticated session is cancelled, not left behind.
 -   **State file.** Read once at boot. Written in one place, `record_start`,
     called from the `Effect::Start` arm before `start_session` is sent, through
     a temporary file and a rename. A write failure does not block the login.
@@ -263,20 +275,12 @@ Binding. A change that breaks one of these is a security defect.
 
 ## Open risks
 
--   **A wrong password can block every later login.** greetd still holds the
-    failed session, so it refuses the `create_session` that follows the failure
-    delay. The machine returns to `Selecting`, where nothing sends a cancel, and
-    each new attempt is refused in the same way. An Escape during the failure
-    delay does send the cancel and clears the block. An error that ends
-    `Creating` or `Authenticating` can leave the same block. This comes from
-    reading greetd 0.10.3, not from a run against it. `fake-greetd` drops the
-    session on every error, so no test here shows the problem.
-    [#15](https://github.com/JorDunn/modgud/issues/15) covers this.
 -   **A huge `failure-delay` can panic.** The value has no upper limit, and
     adding the delay to the clock after a wrong password can overflow. Only root
     can set it. [#12](https://github.com/JorDunn/modgud/issues/12) covers this.
 -   **No login through the real greetd is on record**, nor any use of the polkit
-    rule as the `greeter` user: a nested niri runs as the developer.
+    rule as the `greeter` user: a nested niri runs as the developer. What this
+    file says about greetd 0.10.3 comes from reading its source.
     [#7](https://github.com/JorDunn/modgud/issues/7) covers both.
 -   **Nothing installs a default wallpaper.** The lock screen must also be
     pointed at the same image for the two screens to match.

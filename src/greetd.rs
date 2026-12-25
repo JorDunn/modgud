@@ -196,7 +196,7 @@ fn map_response(response: Response) -> Step {
         // `auth_error` is not fatal to the greeter, but it *is* fatal to the
         // session: another `respond` cannot continue it. greetd still holds
         // it, though, and refuses a fresh `create_session` until it gets a
-        // `cancel_session` (issue #15).
+        // `cancel_session`, which the reveal machine sends.
         Response::Error {
             error_type: ErrorType::AuthError,
             description,
@@ -431,7 +431,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_password_wrong_scenario_always_fails_and_needs_a_fresh_session() {
+    async fn a_failed_session_blocks_the_next_one_until_it_is_cancelled() {
         let (_server, backend) =
             backend_for(fake_server::testing::instant(Scenario::PasswordWrong)).await;
 
@@ -441,17 +441,17 @@ mod tests {
         );
         assert!(matches!(backend.respond(password()).await, Step::Failed(_)));
 
-        // The session cannot continue after `auth_error`: answering again is
-        // not another prompt, it is an error. This is why the reveal machine
-        // re-creates the session after its failure delay.
-        assert!(matches!(
-            backend.respond(password()).await,
-            Step::Unavailable(_)
-        ));
+        // The session cannot continue after `auth_error`: answering again
+        // only repeats the error.
+        assert!(matches!(backend.respond(password()).await, Step::Failed(_)));
 
-        // And a fresh `create_session` does start over. That is the fake
-        // server's behavior: the real greetd refuses it until it gets a
-        // `cancel_session` (issue #15).
+        // greetd still holds it, so it refuses a new one. This is why the
+        // reveal machine cancels every login that greetd ends with an error.
+        assert_eq!(
+            backend.create_session("jordan".to_string()).await,
+            Step::Unavailable("a session is already being configured".to_string())
+        );
+        assert_eq!(backend.cancel_session().await, Step::Success);
         assert_eq!(
             backend.create_session("jordan".to_string()).await,
             prompt("Password:")

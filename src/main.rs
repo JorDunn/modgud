@@ -476,6 +476,14 @@ impl Greeter {
 
             Effect::Cancel(request) => self.converse(request, |backend| backend.cancel_session()),
 
+            // Two independent tasks. `converse` takes the cancel's place in
+            // the queue for greetd before it returns, so the order in which
+            // iced runs them does not matter.
+            Effect::CancelAndFocus(request, field) => Task::batch([
+                self.converse(request, |backend| backend.cancel_session()),
+                iced::widget::operation::focus(field),
+            ]),
+
             Effect::Start {
                 request,
                 username,
@@ -867,6 +875,42 @@ mod tests {
         let result = record_start(&missing_dir, "jordan", "niri-session", 0);
 
         assert!(result.is_err());
+    }
+
+    // ---- Effects that become work ----------------------------------------
+
+    /// The tests in `modules::reveal` act on effects with their own copy of
+    /// [`Greeter::apply`], so they cannot see a mistake in the real one. This
+    /// arm alone sends the cancel after a failed login for a typed username;
+    /// without it greetd would refuse every later login.
+    #[test]
+    fn a_failed_typed_username_sends_the_cancel_and_a_focus_task() {
+        use modules::reveal::Message as RevealMessage;
+
+        // The tasks from `boot` are dropped unrun, so no users are found and
+        // waking opens the username field.
+        let (mut greeter, _) = Greeter::boot();
+        let fake = Arc::new(backend::FakeBackend::new([]));
+        let _ = greeter.update(Message::BackendConnected(Ok(fake.clone())));
+        let _ = greeter.update(Message::Reveal(RevealMessage::Woke));
+        let typed = RevealMessage::UsernameChanged("ada".to_string());
+        let _ = greeter.update(Message::Reveal(typed));
+        // Straight to the machine, because the id is only in the effect.
+        let effect = greeter
+            .reveal
+            .update(RevealMessage::Submitted, Instant::now());
+        let Effect::CreateSession(request, _) = effect else {
+            panic!("expected a create_session, got {effect:?}");
+        };
+
+        let failed = RevealMessage::Step(request, Step::Unavailable("no".to_string()));
+        let task = greeter.update(Message::Reveal(failed));
+
+        // The fake records a call when it is made, so nothing has to run.
+        assert_eq!(fake.calls(), vec![backend::Call::CancelSession]);
+        // The cancel's round trip and the focus. iced shows how many pieces of
+        // work a task has, not what they are.
+        assert_eq!(task.units(), 2, "the focus task is missing");
     }
 
     // ---- H-1: the exit-code invariant, at the process level -------------

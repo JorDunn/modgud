@@ -70,6 +70,9 @@ reason, `src/bin/fake-greetd.rs`.
 
    Add `--password` to give the value `password-ok` checks.
 
+   Add `--cancel-error` to make the server answer the cancel of a failed
+   login with an error, as the real greetd can.
+
    The socket path must sit directly under `/tmp`. A Unix socket path has
    a length limit. A longer path can pass that limit.
 
