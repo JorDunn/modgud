@@ -25,7 +25,7 @@ jobs:
       # Skip prerelease versions — copied from saola-session's release-plz.yml
       # (which added this gate for exactly this repo's situation): while
       # Cargo.toml says `0.1.0-dev`, release-plz would tag and publish
-      # `saola-greeter-v0.1.0-dev` on the first push to main. Tagging a real
+      # `midgard-greeter-v0.1.0-dev` on the first push to main. Tagging a real
       # 0.1.0 is Jordan's call (CLAUDE.md's Releases section) — this job wakes
       # up when the `-dev` suffix comes off.
       - name: Check for a releasable (non-prerelease) version
@@ -106,7 +106,7 @@ jobs:
           # Baseline = the latest release tag, checked out into a worktree.
           # Before the first release no tag exists and release-plz's
           # initial-release path handles it without a baseline.
-          tag=$(git describe --tags --abbrev=0 --match 'saola-greeter-v*' 2>/dev/null || true)
+          tag=$(git describe --tags --abbrev=0 --match 'midgard-greeter-v*' 2>/dev/null || true)
           if [ -n "$tag" ]; then
             git worktree add --detach ../baseline "$tag"
             args+=(--registry-manifest-path ../baseline/Cargo.toml)

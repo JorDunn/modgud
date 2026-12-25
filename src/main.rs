@@ -1,4 +1,5 @@
-//! saola-greeter: a greetd frontend for the Saola desktop environment.
+//! midgard-greeter (Modgud): a greetd frontend for the Midgard desktop
+//! environment.
 //!
 //! # Stage 1: crate skeleton
 //!
@@ -228,7 +229,7 @@ fn main() -> ExitCode {
             // `Ok(())`, which becomes process exit 0.
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
-                application_id: "saola-greeter".to_string(),
+                application_id: "midgard-greeter".to_string(),
                 ..Default::default()
             },
             ..Default::default()
@@ -250,11 +251,11 @@ fn exit_code(result: iced::Result, handed_off: bool) -> ExitCode {
         // Wayland connection broke, or niri itself went away. Exit 0 must
         // never be reachable this way.
         (Ok(()), false) => {
-            eprintln!("saola-greeter: exited without completing a login handoff");
+            eprintln!("midgard-greeter: exited without completing a login handoff");
             ExitCode::from(3)
         }
         (Err(err), _) => {
-            eprintln!("saola-greeter: {err}");
+            eprintln!("midgard-greeter: {err}");
             ExitCode::from(1)
         }
     }
@@ -852,7 +853,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-main-{}-{}",
+            "midgard-greeter-test-main-{}-{}",
             std::process::id(),
             label
         ));
@@ -894,7 +895,7 @@ mod tests {
     #[test]
     fn record_start_to_an_unwritable_directory_returns_an_error_not_a_panic() {
         let missing_dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-main-record-start-missing-{}",
+            "midgard-greeter-test-main-record-start-missing-{}",
             std::process::id()
         ));
         std::fs::remove_dir_all(&missing_dir).ok();

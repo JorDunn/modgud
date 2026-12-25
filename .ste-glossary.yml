@@ -1,4 +1,4 @@
-name: saola-greeter
+name: midgard-greeter
 # Technical Names — product, protocol, tool, and format names; CLI verbs,
 # subcommands, and flags; config-file keys; file paths; and other domain
 # nouns this project's docs use as fixed technical vocabulary rather than
@@ -6,16 +6,16 @@ name: saola-greeter
 # ste100 invocation this file backs. Format copied from
 # saola-notifications/.ste-glossary.yml.
 technical_nouns:
-  - word: saola
-    approved_meaning: The Saola desktop environment and its project family name.
-  - word: saola-greeter
-    approved_meaning: This project — the greetd greeter for the Saola desktop environment.
+  - word: midgard
+    approved_meaning: The Midgard desktop environment and its project family name.
+  - word: midgard-greeter
+    approved_meaning: This project, Modgud — the greetd greeter for the Midgard desktop environment.
   - word: saola-lockscreen
-    approved_meaning: The Saola session locker, the closest sibling project to this one.
+    approved_meaning: The Midgard session locker, the closest sibling project to this one.
   - word: saola-panel
-    approved_meaning: The Saola status bar, the source of this project's battery-reading code.
+    approved_meaning: The Midgard status bar, the source of this project's battery-reading code.
   - word: saola-theme
-    approved_meaning: The Saola design-system crate that supplies colors, sizes, and font tokens.
+    approved_meaning: The Midgard design-system crate that supplies colors, sizes, and font tokens.
   - word: niri
     approved_meaning: The niri Wayland compositor this project runs under.
   - word: greetd
@@ -43,7 +43,7 @@ technical_nouns:
   - word: KDL
     approved_meaning: The config-file language niri's own config file uses.
   - word: TOML
-    approved_meaning: The TOML config-file language saola-greeter uses.
+    approved_meaning: The TOML config-file language midgard-greeter uses.
   - word: mit
     approved_meaning: The MIT software license.
   - word: apache
@@ -86,7 +86,7 @@ technical_nouns:
     approved_meaning: greetd's own config file name.
   - word: config.toml.example
     approved_meaning: This project's own example greetd config file, shipped under contrib/.
-  - word: SAOLA_GREETER_CONFIG
+  - word: MIDGARD_GREETER_CONFIG
     approved_meaning: The environment variable that overrides this project's own config-file path.
   - word: GREETD_SOCK
     approved_meaning: The environment variable naming the Unix socket path greetd or fake-greetd listens on.
@@ -157,7 +157,7 @@ technical_nouns:
   - word: readme.md
     approved_meaning: This project's own top-level readme file name.
   - word: style guide
-    approved_meaning: docs/SAOLA-STYLE-GUIDE.md, the Saola design system's own written design rules.
+    approved_meaning: docs/SAOLA-STYLE-GUIDE.md, the Midgard design system's own written design rules.
   - word: release
     approved_meaning: A copy of this project's own program, built for shipping.
     inflections: [releases]
@@ -293,7 +293,7 @@ technical_nouns:
   - word: design
     approved_meaning: The visual and structural choices behind a project, such as saola-theme's own.
   - word: desktop
-    approved_meaning: Part of the term desktop environment, such as Saola itself.
+    approved_meaning: Part of the term desktop environment, such as Midgard itself.
   - word: dev
     approved_meaning: Short for development, work done before a shipped release.
   - word: development
@@ -337,7 +337,7 @@ technical_nouns:
   - word: greeter.rules
     approved_meaning: Part of this project's own polkit rule file name.
   - word: guide
-    approved_meaning: Short for style guide, the Saola design system's own written rules.
+    approved_meaning: Short for style guide, the Midgard design system's own written rules.
   - word: hand
     approved_meaning: Part of the phrase by hand, meaning done by a person, not a program.
   - word: hands
@@ -348,7 +348,7 @@ technical_nouns:
     approved_meaning: The web address of the saola-lockscreen project.
   - word: https://github.com/JorDunn/saola-panel
     approved_meaning: The web address of the saola-panel project.
-  - word: https://github.com/JorDunn/saola-theme
+  - word: https://github.com/JorDunn/libmidgard
     approved_meaning: The web address of the saola-theme project.
   - word: image
     approved_meaning: A picture file, such as a wallpaper.
@@ -481,7 +481,7 @@ technical_nouns:
   - word: repository
     approved_meaning: This project's own body of code and documents, tracked in git.
   - word: rest
-    approved_meaning: The state saola-greeter is in with no tiles shown.
+    approved_meaning: The state midgard-greeter is in with no tiles shown.
   - word: restart
     approved_meaning: To stop a running program and start it again.
   - word: restore
@@ -543,7 +543,7 @@ technical_nouns:
   - word: story
     approved_meaning: One scripted login path fake-greetd can play back.
   - word: style
-    approved_meaning: Part of the term style guide, the Saola design system's own written rules.
+    approved_meaning: Part of the term style guide, the Midgard design system's own written rules.
   - word: support
     approved_meaning: Working code for a named feature, such as a screen reader.
   - word: supports

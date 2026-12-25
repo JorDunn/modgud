@@ -1,10 +1,10 @@
-# saola-greeter — agent instructions
+# Modgud (`midgard-greeter`) — agent instructions
 
-A greetd frontend for Saola, a Linux desktop environment built in Rust. Closest
+A greetd frontend for Midgard, a Linux desktop environment built in Rust. Closest
 sibling and convention source: [saola-lockscreen](https://github.com/JorDunn/saola-lockscreen)
 (this file is derived from its `CLAUDE.md`); [saola-panel](https://github.com/JorDunn/saola-panel)
 is the convention source behind that. Themed from
-[saola-theme](https://github.com/JorDunn/saola-theme). Target compositor: **niri**,
+[saola-theme](https://github.com/JorDunn/libmidgard). Target compositor: **niri**,
 run as the greetd session compositor (`niri -c /etc/greetd/niri-greeter.kdl`), never
 `ext-session-lock-v1` — this crate is a plain fullscreened window, not a locker.
 Stack: stable iced 0.14, `greetd_ipc` (greetd's own IPC protocol; no PAM — greetd owns
@@ -44,13 +44,13 @@ and saola-panel's layout:
 src/
 ├── main.rs                 # iced app: State/Message, subscription batch,
 │                            # Effect→Task translation, exit
-├── config.rs                # /etc/saola/greeter.toml ($SAOLA_GREETER_CONFIG) —
+├── config.rs                # /etc/xdg/midgard/greeter.toml ($MIDGARD_GREETER_CONFIG) —
 │                            # lockscreen config.rs port
 ├── backend.rs                # trait Backend + Step + Password (zeroize) + FakeBackend (cfg(test))
 ├── greetd.rs                 # GreetdBackend: tokio UnixStream at $GREETD_SOCK, one
 │                            # request in flight
 ├── wallpaper.rs               # lockscreen wallpaper.rs port; cache under state dir
-├── state_file.rs              # /var/lib/saola-greeter/state.toml
+├── state_file.rs              # /var/lib/midgard-greeter/state.toml
 └── modules/
     ├── clock.rs               # port; lock_clock + lock_date tokens
     ├── battery.rs              # panel port; glyph + percent; theme icons

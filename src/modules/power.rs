@@ -16,7 +16,7 @@
 //! **`interactive = false` on every call** (PLAN.md, binding): the greeter
 //! has no desktop session of its own for logind to pop a polkit
 //! authentication dialog into, so an interactive request would just hang.
-//! Authorization instead comes from `contrib/polkit/50-saola-greeter.rules`
+//! Authorization instead comes from `contrib/polkit/50-midgard-greeter.rules`
 //! (also this stage), which grants the `greeter` user these three actions
 //! outright. **That rule is never installed by this crate** (`CLAUDE.md`'s
 //! sudo rule) and is therefore unverified by anything in this repository —

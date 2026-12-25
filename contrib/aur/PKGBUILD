@@ -7,12 +7,12 @@
 # attaches the finished PKGBUILD to the release as an asset. (Not pushed to
 # the AUR — deliberately, for now.)
 
-pkgname=saola-greeter
+pkgname=midgard-greeter
 pkgver=@PKGVER@
 pkgrel=1
-pkgdesc='greetd greeter for the Saola desktop environment (niri, greetd IPC)'
+pkgdesc='Modgud, the greetd greeter for the Midgard desktop environment (niri, greetd IPC)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/JorDunn/saola-greeter'
+url='https://github.com/JorDunn/modgud'
 license=('MIT OR Apache-2.0')
 # No `pam` here, unlike the lockscreen: this crate speaks greetd's own IPC
 # protocol (`greetd_ipc`) and never links libpam directly — greetd itself
@@ -33,10 +33,11 @@ makedepends=('cargo' 'git')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgname-v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
-# GitHub archives of tag saola-greeter-vX.Y.Z unpack to
-# saola-greeter-saola-greeter-vX.Y.Z (repo name + full tag; the leading-"v"
-# strip GitHub applies to v-prefixed tags doesn't fire here).
-_srcdir="$pkgname-$pkgname-v$pkgver"
+# GitHub archives of tag midgard-greeter-vX.Y.Z unpack to
+# modgud-midgard-greeter-vX.Y.Z (repo name + full tag; the leading-"v"
+# strip GitHub applies to v-prefixed tags doesn't fire here). The repo name is
+# the last part of $url; it differs from $pkgname.
+_srcdir="${url##*/}-$pkgname-v$pkgver"
 
 prepare() {
   cd "$_srcdir"
@@ -68,13 +69,13 @@ package() {
 
   # State directory (0750 greeter:greeter) — created by systemd-tmpfiles at
   # boot, not by this package's own file list.
-  install -Dm644 contrib/tmpfiles.d/saola-greeter.conf \
-    "$pkgdir/usr/lib/tmpfiles.d/saola-greeter.conf"
+  install -Dm644 contrib/tmpfiles.d/midgard-greeter.conf \
+    "$pkgdir/usr/lib/tmpfiles.d/midgard-greeter.conf"
 
   # Authorizes the `greeter` user's power actions without an interactive
   # polkit prompt (src/modules/power.rs's `interactive = false` calls).
-  install -Dm644 contrib/polkit/50-saola-greeter.rules \
-    "$pkgdir/etc/polkit-1/rules.d/50-saola-greeter.rules"
+  install -Dm644 contrib/polkit/50-midgard-greeter.rules \
+    "$pkgdir/etc/polkit-1/rules.d/50-midgard-greeter.rules"
 
   # The niri config greetd launches as the `greeter` user. Marked `backup=`
   # below: unlike the polkit rule and tmpfiles config (both fresh files with

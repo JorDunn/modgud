@@ -251,7 +251,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-sessions-{}-{}",
+            "midgard-greeter-test-sessions-{}-{}",
             std::process::id(),
             label
         ));
@@ -404,7 +404,7 @@ Exec=should-not-win\n";
 
     #[test]
     fn discover_dir_of_a_missing_directory_is_empty() {
-        let dir = std::env::temp_dir().join("saola-greeter-test-sessions-definitely-missing");
+        let dir = std::env::temp_dir().join("midgard-greeter-test-sessions-definitely-missing");
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(discover_dir(&dir), List::default());
     }

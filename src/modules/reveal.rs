@@ -214,7 +214,7 @@ const STARTING_TIMEOUT_COPY: &str = "The login service did not respond. Try agai
 /// string rather than `Id::unique()` for the same reason the lockscreen
 /// uses one: the id has to be nameable from outside `view`.
 pub fn password_input_id() -> iced::advanced::widget::Id {
-    iced::advanced::widget::Id::new("saola-greeter-password")
+    iced::advanced::widget::Id::new("midgard-greeter-password")
 }
 
 /// The widget id of the "Not listed?" username field. Separate from
@@ -222,7 +222,7 @@ pub fn password_input_id() -> iced::advanced::widget::Id {
 /// lifetimes in the same session (type a username, get a password prompt,
 /// fail, come back), and iced's focus operation matches on the id.
 pub fn username_input_id() -> iced::advanced::widget::Id {
-    iced::advanced::widget::Id::new("saola-greeter-username")
+    iced::advanced::widget::Id::new("midgard-greeter-username")
 }
 
 // ---------------------------------------------------------------------------
@@ -1326,7 +1326,7 @@ impl Reveal {
     /// a PAM module, and this is a line nobody is reading in context.
     fn ignore_step(&mut self, step: &Step) -> Effect {
         eprintln!(
-            "saola-greeter: ignoring a late {} reply while {:?}",
+            "midgard-greeter: ignoring a late {} reply while {:?}",
             step_kind(step),
             self.state
         );

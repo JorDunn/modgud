@@ -1,4 +1,4 @@
-//! `/etc/saola/greeter.toml` (override: `$SAOLA_GREETER_CONFIG`) — the
+//! `/etc/xdg/midgard/greeter.toml` (override: `$MIDGARD_GREETER_CONFIG`) — the
 //! greeter's own configuration file.
 //!
 //! Port of saola-lockscreen's `config.rs` (same parse-by-hand approach, same
@@ -7,8 +7,10 @@
 //! `$HOME` or any XDG variable**. The greeter process's home directory is
 //! `/` (PLAN.md's "Verified environment facts"), so there is no per-user
 //! config location to fall back to the way the lockscreen falls back to
-//! `~/.config/saola/lockscreen.toml` — `$SAOLA_GREETER_CONFIG` is a full file
-//! path override, not a directory rung in a chain.
+//! `~/.config/saola/lockscreen.toml` — `$MIDGARD_GREETER_CONFIG` is a full file
+//! path override, not a directory rung in a chain. The default,
+//! `/etc/xdg/midgard/greeter.toml`, is a fixed path too: it is not looked up
+//! through `$XDG_CONFIG_DIRS`.
 //!
 //! # Why TOML, and why by hand (teaching note)
 //!
@@ -42,20 +44,20 @@
 //! # Schema
 //!
 //! ```toml
-//! wallpaper = "/usr/share/saola/wallpaper.png"
+//! wallpaper = "/usr/share/midgard/wallpaper.png"
 //! session-command = "niri-session"
 //! show-sessions = false
 //! show-user-list = true
 //! hide-users = ["gdm", "sddm"]
 //! failure-delay = 2
-//! state-dir = "/var/lib/saola-greeter"
+//! state-dir = "/var/lib/midgard-greeter"
 //! ```
 //!
 //! Every knob is independently optional — a missing file, an empty file, and
 //! a file that sets every knob to its default all parse to the exact same
 //! [`GreeterConfig::default`]. Defaults (PLAN.md's Stage 3 instructions):
 //!
-//!   - `wallpaper` — `/usr/share/saola/wallpaper.png`. Passed to
+//!   - `wallpaper` — `/usr/share/midgard/wallpaper.png`. Passed to
 //!     `wallpaper::load`, which falls back to solid ink on any decode
 //!     failure — this loader does not check the path exists.
 //!   - `session-command` — `niri-session`. Whitespace-split by
@@ -66,9 +68,9 @@
 //!     what `modules::users`' uid/shell filter would otherwise include.
 //!   - `failure-delay` — `2` (seconds). The reveal machine's (Stage 5)
 //!     escalating post-failure delay multiplier.
-//!   - `state-dir` — `/var/lib/saola-greeter`. Where the wallpaper cache
+//!   - `state-dir` — `/var/lib/midgard-greeter`. Where the wallpaper cache
 //!     and `state.toml` live; tmpfiles.d creates it, this crate never does
-//!     (see `contrib/tmpfiles.d/saola-greeter.conf`).
+//!     (see `contrib/tmpfiles.d/midgard-greeter.conf`).
 //!
 //! Keys this loader does not recognize are ignored silently, the same as
 //! saola-capture: an unknown knob is far more likely a knob from a newer
@@ -98,13 +100,13 @@ use std::path::{Path, PathBuf};
 
 use toml::Table;
 
-/// Where the config lives when `$SAOLA_GREETER_CONFIG` is unset or empty.
-const DEFAULT_CONFIG_PATH: &str = "/etc/saola/greeter.toml";
+/// Where the config lives when `$MIDGARD_GREETER_CONFIG` is unset or empty.
+const DEFAULT_CONFIG_PATH: &str = "/etc/xdg/midgard/greeter.toml";
 
-const DEFAULT_WALLPAPER: &str = "/usr/share/saola/wallpaper.png";
+const DEFAULT_WALLPAPER: &str = "/usr/share/midgard/wallpaper.png";
 const DEFAULT_SESSION_COMMAND: &str = "niri-session";
 const DEFAULT_FAILURE_DELAY_SECS: u64 = 2;
-const DEFAULT_STATE_DIR: &str = "/var/lib/saola-greeter";
+const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 
 /// The whole of `greeter.toml`, resolved to typed values — loaded once at
 /// boot (`GreeterConfig::load`, called from `main.rs`'s `Greeter::boot`) and
@@ -178,7 +180,7 @@ impl GreeterConfig {
     /// returns a value, not a `Result`. Called exactly once, from
     /// `main.rs`'s `Greeter::boot`.
     pub fn load() -> Self {
-        let path = resolve_path(std::env::var_os("SAOLA_GREETER_CONFIG"));
+        let path = resolve_path(std::env::var_os("MIDGARD_GREETER_CONFIG"));
         Self::load_from(&path)
     }
 
@@ -200,7 +202,7 @@ impl GreeterConfig {
             Ok(config) => config,
             Err(err) => {
                 eprintln!(
-                    "saola-greeter: {} is not valid TOML ({err}) — using defaults",
+                    "midgard-greeter: {} is not valid TOML ({err}) — using defaults",
                     path.display()
                 );
                 Self::default()
@@ -263,7 +265,7 @@ fn warn_if_stale_kdl_sibling(toml_path: &Path) -> bool {
         return false;
     }
     eprintln!(
-        "saola-greeter: found {} but no {} — the config format moved to TOML and \
+        "midgard-greeter: found {} but no {} — the config format moved to TOML and \
          greeter.kdl is no longer read; copy its knobs into {} using the hyphenated \
          key names, or delete it to stop seeing this hint — using defaults for now",
         kdl_path.display(),
@@ -273,7 +275,7 @@ fn warn_if_stale_kdl_sibling(toml_path: &Path) -> bool {
     true
 }
 
-/// Where `greeter.toml` lives: `$SAOLA_GREETER_CONFIG` if set to a non-empty
+/// Where `greeter.toml` lives: `$MIDGARD_GREETER_CONFIG` if set to a non-empty
 /// value, else [`DEFAULT_CONFIG_PATH`]. Unlike the lockscreen's
 /// `config_dir_from` chain, there is no `$HOME`/XDG rung — the greeter's
 /// home is `/` (PLAN.md's verified environment facts), so this crate must
@@ -307,7 +309,7 @@ fn read_str<'a>(table: &'a Table, name: &str) -> Option<&'a str> {
 fn read_session_command(table: &Table) -> Option<String> {
     let value = read_str(table, "session-command")?;
     if value.trim().is_empty() {
-        eprintln!("saola-greeter: greeter.toml: session-command is empty — using the default");
+        eprintln!("midgard-greeter: greeter.toml: session-command is empty — using the default");
         return None;
     }
     Some(value.to_string())
@@ -321,7 +323,7 @@ fn read_bool(table: &Table, name: &str) -> Option<bool> {
     match value.as_bool() {
         Some(b) => Some(b),
         None => {
-            eprintln!("saola-greeter: greeter.toml: {name} {value} is not a boolean — ignored");
+            eprintln!("midgard-greeter: greeter.toml: {name} {value} is not a boolean — ignored");
             None
         }
     }
@@ -337,7 +339,7 @@ fn read_unsigned(table: &Table, name: &str) -> Option<u64> {
         Some(n) => Some(n),
         None => {
             eprintln!(
-                "saola-greeter: greeter.toml: {name} {value} is not a non-negative whole number — ignored"
+                "midgard-greeter: greeter.toml: {name} {value} is not a non-negative whole number — ignored"
             );
             None
         }
@@ -356,7 +358,7 @@ fn read_unsigned(table: &Table, name: &str) -> Option<u64> {
 fn read_hide_users(table: &Table) -> Option<Vec<String>> {
     let value = table.get("hide-users")?;
     let Some(array) = value.as_array() else {
-        eprintln!("saola-greeter: greeter.toml: hide-users {value} is not an array — ignored");
+        eprintln!("midgard-greeter: greeter.toml: hide-users {value} is not an array — ignored");
         return None;
     };
     Some(
@@ -565,7 +567,7 @@ mod tests {
     fn garbage_file_falls_back_to_defaults() {
         let dir = std::env::temp_dir();
         let path = dir.join(format!(
-            "saola-greeter-test-garbage-{}.toml",
+            "midgard-greeter-test-garbage-{}.toml",
             std::process::id()
         ));
         std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
@@ -580,7 +582,7 @@ mod tests {
     /// error and not a panic.
     #[test]
     fn missing_file_falls_back_to_defaults() {
-        let path = std::env::temp_dir().join("saola-greeter-test-definitely-missing.toml");
+        let path = std::env::temp_dir().join("midgard-greeter-test-definitely-missing.toml");
         std::fs::remove_file(&path).ok();
 
         let config = GreeterConfig::load_from(&path);
@@ -595,7 +597,7 @@ mod tests {
     #[test]
     fn a_stale_kdl_sibling_is_reported() {
         let dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-stale-kdl-{}",
+            "midgard-greeter-test-stale-kdl-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -616,7 +618,7 @@ mod tests {
     #[test]
     fn no_stale_kdl_sibling_is_not_reported() {
         let dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-no-stale-kdl-{}",
+            "midgard-greeter-test-no-stale-kdl-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
@@ -628,7 +630,7 @@ mod tests {
         assert!(!found);
     }
 
-    /// `$SAOLA_GREETER_CONFIG` wins over the fixed `/etc/saola/greeter.toml`
+    /// `$MIDGARD_GREETER_CONFIG` wins over the fixed `/etc/xdg/midgard/greeter.toml`
     /// path when it names a non-empty value.
     #[test]
     fn env_override_wins_over_the_default_path() {

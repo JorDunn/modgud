@@ -1,4 +1,4 @@
-# Example /etc/greetd/config.toml for saola-greeter.
+# Example /etc/greetd/config.toml for midgard-greeter.
 #
 # Copy to /etc/greetd/config.toml (root-owned; not installed by this repo —
 # see CLAUDE.md's sudo rule). Replaces tuigreet's
