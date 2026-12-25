@@ -180,7 +180,7 @@ pub async fn discover(config: &GreeterConfig) -> Roster {
         Ok(rows) => rows,
         Err(err) => {
             eprintln!(
-                "saola-greeter: org.freedesktop.Accounts unavailable ({err}) — falling back to /etc/passwd"
+                "modgud: org.freedesktop.Accounts unavailable ({err}) — falling back to /etc/passwd"
             );
             discover_via_passwd()
         }
@@ -271,7 +271,7 @@ async fn discover_via_accounts_service() -> zbus::Result<Vec<Row>> {
         // abort the whole discovery over one oddity.
         let Ok(uid) = u32::try_from(user.uid().await?) else {
             eprintln!(
-                "saola-greeter: AccountsService reported a uid for {name} that does not fit u32 — skipping"
+                "modgud: AccountsService reported a uid for {name} that does not fit u32 — skipping"
             );
             continue;
         };
@@ -321,7 +321,7 @@ fn discover_via_passwd_at(path: &str) -> Vec<Row> {
     match std::fs::read_to_string(path) {
         Ok(contents) => parse_passwd(&contents),
         Err(err) => {
-            eprintln!("saola-greeter: {path} is not readable ({err}) — no user tiles");
+            eprintln!("modgud: {path} is not readable ({err}) — no user tiles");
             Vec::new()
         }
     }
@@ -437,7 +437,7 @@ fn to_user(row: Row) -> User {
 
     if let Some(failed) = resolution.configured_failed {
         eprintln!(
-            "saola-greeter: avatar {} for {} could not be loaded — falling back",
+            "modgud: avatar {} for {} could not be loaded — falling back",
             failed.display(),
             row.name
         );
@@ -689,7 +689,7 @@ mod tests {
     #[test]
     fn discover_via_passwd_at_reads_and_parses_a_real_file() {
         let path = std::env::temp_dir().join(format!(
-            "saola-greeter-test-passwd-{}-{}",
+            "modgud-test-passwd-{}-{}",
             std::process::id(),
             "reads-real-file"
         ));
@@ -708,10 +708,8 @@ mod tests {
 
     #[test]
     fn discover_via_passwd_at_a_missing_path_yields_no_rows() {
-        let path = std::env::temp_dir().join(format!(
-            "saola-greeter-test-passwd-missing-{}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("modgud-test-passwd-missing-{}", std::process::id()));
         std::fs::remove_file(&path).ok();
 
         let rows = discover_via_passwd_at(path.to_str().unwrap());

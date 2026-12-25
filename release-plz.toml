@@ -30,7 +30,7 @@ semver_check = false
 # Per-crate GitHub release + tag ({package}-v{version}) when a crate changes.
 git_release_enable = true
 # For a single-crate repo release-plz would default to plain `v{version}` tags;
-# pin the workspace-style name so tags read the same across the Saola repos
+# pin the workspace-style name so tags read the same across the Midgard repos
 # (saola-theme-v0.2.0, saola-panel-v0.1.0, saola-lockscreen-v0.1.0, …).
 git_tag_name = "{{ package }}-v{{ version }}"
 # One CHANGELOG.md per crate, in each crate's directory (release-plz default;

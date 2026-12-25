@@ -1,4 +1,4 @@
-//! `/var/lib/saola-greeter/state.toml` — `last-user` and
+//! `/var/lib/midgard-greeter/state.toml` — `last-user` and
 //! `last-session-started-at`.
 //!
 //! Read once in `boot()`; written in exactly one place, the reveal state
@@ -192,7 +192,7 @@ mod tests {
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-state-{}-{}",
+            "modgud-test-state-{}-{}",
             std::process::id(),
             label
         ));
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn write_to_an_unwritable_directory_returns_an_error_not_a_panic() {
         let missing_dir = std::env::temp_dir().join(format!(
-            "saola-greeter-test-state-missing-dir-{}",
+            "modgud-test-state-missing-dir-{}",
             std::process::id()
         ));
         std::fs::remove_dir_all(&missing_dir).ok();

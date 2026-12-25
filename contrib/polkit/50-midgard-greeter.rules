@@ -1,7 +1,7 @@
 // Authorizes the `greeter` user to power off, reboot, and suspend the
 // machine without an interactive polkit prompt — the greeter has no
 // desktop session for such a prompt to appear in, so `modules::power::
-// execute` (saola-greeter) always calls logind with `interactive = false`;
+// execute` (modgud) always calls logind with `interactive = false`;
 // without this rule those calls are refused outright.
 //
 // The `-multiple-sessions` variants cover the case where another session
@@ -12,8 +12,8 @@
 // NEVER installed by any agent working in this repository (CLAUDE.md's
 // sudo rule). Jordan installs it by hand:
 //
-//   sudo install -Dm644 contrib/polkit/50-saola-greeter.rules \
-//     /etc/polkit-1/rules.d/50-saola-greeter.rules
+//   sudo install -Dm644 contrib/polkit/50-midgard-greeter.rules \
+//     /etc/polkit-1/rules.d/50-midgard-greeter.rules
 //
 // Nested-niri dev/test runs exercise `modules::power::execute` as Jordan,
 // not `greeter`, so this rule's real behaviour is unverified until the

@@ -1,5 +1,5 @@
 [package]
-name = "saola-greeter"
+name = "modgud"
 version = "0.1.0-dev"
 edition = "2021"
 license = "MIT OR Apache-2.0"
@@ -64,7 +64,7 @@ niri-ipc = "=26.4.0"
 # The JSON-lines codec for niri's event socket, and for parsing greetd's
 # JSON wire responses alongside `greetd_ipc`'s own (de)serialization.
 serde_json = "1"
-# `/etc/saola/greeter.toml` (`src/config.rs`) and `/var/lib/saola-greeter/
+# `/etc/xdg/midgard/greeter.toml` (`src/config.rs`) and `/var/lib/midgard-greeter/
 # state.toml` (`src/state_file.rs`). Survey, 2026-09-06 — the KDL → TOML
 # config migration decided with Jordan; this line replaces `kdl = "6.7.1"`.
 # The family standard set by saola-capture and saola-files is TOML parsed by
