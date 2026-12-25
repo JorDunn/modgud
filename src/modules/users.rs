@@ -1,41 +1,35 @@
 //! §7's user roster: who gets a tile, and what avatar it shows.
 //!
-//! Two discovery paths feed one shared pipeline (PLAN.md's Architecture,
-//! Stage 4): `org.freedesktop.Accounts` (accounts-daemon) when it is on the
-//! system bus, else a direct read of `/etc/passwd`. **On this development
-//! machine `accounts-daemon` is inactive** (`systemctl is-active
-//! accounts-daemon` → `inactive`), so the passwd path is the one actually
-//! exercised here and in every test below that doesn't construct its own
-//! [`Row`] fixtures — see this stage's handoff for what that means for
-//! Stage 5 onward.
+//! Two discovery paths feed one shared pipeline (`docs/ARCHITECTURE.md`,
+//! "Decisions", User discovery row): `org.freedesktop.Accounts`
+//! (accounts-daemon) when it is on the system bus, else a direct read of
+//! `/etc/passwd`. **On this development machine `accounts-daemon` is
+//! inactive** (`systemctl is-active accounts-daemon` → `inactive`), so the
+//! passwd path is the one actually exercised here and in every test below that
+//! doesn't construct its own [`Row`] fixtures.
 //!
 //! Both paths produce the same intermediate shape, [`Row`]: a plain,
-//! `Debug`/`Clone`/`PartialEq` struct with no D-Bus or filesystem type in
-//! it, so [`passes`] (the uid/shell/hide/lock filter) and [`to_user`] (the
-//! avatar resolution) are unit-tested against fixture rows — never a live
-//! bus or the real `/etc/passwd` (PLAN.md's orchestrator note: filter tests
-//! must not touch the live file).
+//! `Debug`/`Clone`/`PartialEq` struct with no D-Bus or filesystem type in it,
+//! so [`passes`] (the uid/shell/hide/lock filter) and [`to_user`] (the avatar
+//! resolution) are unit-tested against fixture rows — never a live bus or the
+//! real `/etc/passwd` (filter tests must not touch the live file).
 //!
 //! # Why `Locked` is filtered too
 //!
-//! PLAN.md's Stage 4 bullet 1 lists `Locked` among the AccountsService
-//! properties to read, but its bullet 2 filter criteria (uid range, shell,
-//! `hide_users`, `SystemAccount`) doesn't mention it explicitly. Reading a
-//! property nothing ever uses would just be dead data, so this module
+//! AccountsService reports `Locked` next to the properties the rest of the
+//! filter uses (uid range, shell, `hide_users`, `SystemAccount`). This module
 //! treats a locked account the same as a `nologin` shell: it cannot
 //! authenticate, so it does not get a login tile.
 //!
 //! # Why AccountsService reads `Shell` and `HomeDirectory` too
 //!
-//! PLAN.md's literal property list (`UserName`, `RealName`, `IconFile`,
-//! `SystemAccount`, `Locked`) is what to filter *by* — it does not list
-//! every property a [`Row`] needs to exist at all. [`passes`] cannot apply
-//! the shell filter without a shell, and the avatar's `~/.face` fallback
+//! `UserName`, `RealName`, `IconFile`, `SystemAccount` and `Locked` are not
+//! every property a [`Row`] needs to exist at all. [`passes`] cannot apply the
+//! shell filter without a shell, and the avatar's `~/.face` fallback
 //! (`saola_theme::avatar::Avatar::resolve`) cannot try a candidate without a
 //! home directory. Both `Shell` and `HomeDirectory` are real, standard
-//! `org.freedesktop.Accounts.User` properties (the same ones a live
-//! `busctl introspect` against accounts-daemon shows), so reading them here
-//! is filling a gap in the task list's wording, not inventing new surface.
+//! `org.freedesktop.Accounts.User` properties (the same ones a live `busctl
+//! introspect` against accounts-daemon shows).
 use std::path::PathBuf;
 
 use iced::widget::image::Handle;
@@ -43,8 +37,8 @@ use saola_theme::avatar::Avatar;
 
 use crate::config::GreeterConfig;
 
-/// uid range §7 tiles are drawn from (PLAN.md's Architecture: "Filter uid
-/// 1000..=60000 with a real login shell").
+/// uid range §7 tiles are drawn from (`docs/ARCHITECTURE.md`, "Decisions",
+/// Users row).
 const MIN_UID: u32 = 1000;
 const MAX_UID: u32 = 60000;
 
@@ -59,22 +53,22 @@ const MAX_UID: u32 = 60000;
 /// here.
 const AVATAR_MAX_DIMENSION: u32 = 176;
 
-/// **Stage 10, L-2** (docs/REVIEW-v0.1.md): the decode-time width/height cap
-/// `decode_avatar` enforces before it will even attempt to decode. This
-/// runs pre-auth on bytes an unprivileged user chose (`~/.face`, an
-/// `IconFile`), and `image`'s stock `Limits::default()` leaves both of
-/// these unbounded — a decompression bomb merely *errors* rather than
-/// allocating unbounded (`max_alloc` below is what catches that), but a
-/// login surface should not inherit a general-purpose decoder's generous
-/// defaults for input nobody has authenticated yet. 8192 px is far beyond
-/// anything a real avatar photo needs (the on-screen size is 88 px, and
-/// [`AVATAR_MAX_DIMENSION`] downscales to 176 px immediately after).
+/// **L-2** (docs/REVIEW-v0.1.md): the decode-time width/height cap
+/// `decode_avatar` enforces before it will even attempt to decode. This runs
+/// pre-auth on bytes an unprivileged user chose (`~/.face`, an `IconFile`),
+/// and `image`'s stock `Limits::default()` leaves both of these unbounded — a
+/// decompression bomb merely *errors* rather than allocating unbounded
+/// (`max_alloc` below is what catches that), but a login surface should not
+/// inherit a general-purpose decoder's generous defaults for input nobody has
+/// authenticated yet. 8192 px is far beyond anything a real avatar photo needs
+/// (the on-screen size is 88 px, and [`AVATAR_MAX_DIMENSION`] downscales to
+/// 176 px immediately after).
 const AVATAR_DECODE_MAX_DIMENSION: u32 = 8192;
 
-/// **Stage 10, L-2**: the decode-time allocation cap, tighter than
-/// `image`'s stock 512 MiB default for the same pre-auth reason as
-/// [`AVATAR_DECODE_MAX_DIMENSION`]. 64 MiB is enormously more than any
-/// real avatar photo needs.
+/// **L-2**: the decode-time allocation cap, tighter than `image`'s stock 512
+/// MiB default for the same pre-auth reason as
+/// [`AVATAR_DECODE_MAX_DIMENSION`]. 64 MiB is enormously more than any real
+/// avatar photo needs.
 const AVATAR_DECODE_MAX_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Where the passwd fallback reads from. A `const` (not a parameter to
@@ -83,7 +77,7 @@ const AVATAR_DECODE_MAX_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 /// [`discover_via_passwd_at`] — take a path or a string directly instead.
 const PASSWD_PATH: &str = "/etc/passwd";
 
-/// One listed account, resolved and ready for Stage 5's tile view.
+/// One listed account, resolved and ready for the reveal machine's tile view.
 ///
 /// `Avatar` has no `Debug` impl (`saola-theme`'s `avatar.rs`: it holds an
 /// `iced::widget::image::Handle`, which doesn't derive one either), so this
@@ -100,11 +94,10 @@ pub struct User {
     pub display_name: String,
     pub uid: u32,
     /// Resolved once, at discovery time (icon file → decoded photo, else
-    /// initials) — never re-resolved by the view. Nothing reads this field
-    /// yet (the hand-written `Debug` above deliberately doesn't either —
-    /// see the struct doc comment); Stage 5's tile view is the first
-    /// consumer.
-    #[allow(dead_code)] // Stage 5: tile view renders this
+    /// initials) — never re-resolved by the view. The hand-written `Debug`
+    /// below deliberately leaves it out — see the struct doc comment. The tile
+    /// view in `modules::reveal` reads it.
+    #[allow(dead_code)] // the tile view renders this
     pub avatar: Avatar,
 }
 
@@ -119,19 +112,18 @@ impl std::fmt::Debug for User {
     }
 }
 
-/// The whole listed roster, as `main.rs`'s `Message::UsersLoaded` delivers
-/// it and `Greeter::users` stores it. An empty `Roster` (the boot-time
-/// starting value, before discovery resolves) renders no tiles — "Idle
-/// needs no roster" per PLAN.md's Stage 4 note.
+/// The whole listed roster, as `main.rs`'s `Message::UsersLoaded` delivers it
+/// and `Greeter::users` stores it. An empty `Roster` (the boot-time starting
+/// value, before discovery resolves) renders no tiles, and `Idle` needs none.
 pub struct Roster {
     pub users: Vec<User>,
 }
 
 impl std::fmt::Debug for Roster {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Names only, per this stage's binding note: a roster dump must
-        // never carry avatar pixel/handle data, even indirectly through a
-        // derived `Vec<User>` `Debug`.
+        // Names only, by rule: a roster dump must never carry avatar
+        // pixel/handle data, even indirectly through a derived `Vec<User>`
+        // `Debug`.
         f.debug_list()
             .entries(self.users.iter().map(|user| &user.name))
             .finish()
@@ -163,18 +155,17 @@ struct Row {
     locked: bool,
 }
 
-/// Discover the roster: try `org.freedesktop.Accounts` on the system bus,
-/// and on **any** failure — no bus, no accounts-daemon, a malformed
-/// response — fall back to parsing `/etc/passwd` directly (PLAN.md's Stage
-/// 4 bullet 1, verbatim). This is a whole-path fallback, not a per-row one:
-/// a single bad row from accounts-daemon aborts that attempt entirely
-/// rather than mixing bus rows with passwd rows.
+/// Discover the roster: try `org.freedesktop.Accounts` on the system bus, and
+/// on **any** failure — no bus, no accounts-daemon, a malformed response —
+/// fall back to parsing `/etc/passwd` directly. This is a whole-path fallback,
+/// not a per-row one: a single bad row from accounts-daemon aborts that
+/// attempt entirely rather than mixing bus rows with passwd rows.
 ///
 /// Called once from `main.rs`'s `boot()` as a `Task::perform`, off the UI
-/// thread's synchronous path (the passwd read and the D-Bus round trips
-/// both do real I/O). See this stage's handoff for why `&GreeterConfig`
-/// rather than an owned value: `boot()` clones the config into the future
-/// itself so this signature can stay a borrow.
+/// thread's synchronous path (the passwd read and the D-Bus round trips both
+/// do real I/O). It takes `&GreeterConfig` rather than an owned value because
+/// `boot()` clones the config into the future itself so this signature can
+/// stay a borrow.
 pub async fn discover(config: &GreeterConfig) -> Roster {
     let rows = match discover_via_accounts_service().await {
         Ok(rows) => rows,
@@ -313,10 +304,9 @@ fn discover_via_passwd() -> Vec<Row> {
     discover_via_passwd_at(PASSWD_PATH)
 }
 
-/// [`discover_via_passwd`]'s testable core: reads and parses whatever path
-/// is given, instead of always the live `/etc/passwd` — the orchestrator's
-/// binding note that filter/parser tests must use fixtures, not the real
-/// file.
+/// [`discover_via_passwd`]'s testable core: reads and parses whatever path is
+/// given, instead of always the live `/etc/passwd` — filter and parser tests
+/// must use fixtures, not the real file.
 fn discover_via_passwd_at(path: &str) -> Vec<Row> {
     match std::fs::read_to_string(path) {
         Ok(contents) => parse_passwd(&contents),
@@ -380,10 +370,10 @@ fn parse_passwd_line(line: &str) -> Option<Row> {
     })
 }
 
-/// The uid/shell/`hide_users`/lock predicate (PLAN.md's Stage 4 bullet 2,
-/// plus `locked` — see the module doc comment). Pure and unit-tested
-/// directly against [`Row`] fixtures, independent of [`to_user`]'s avatar
-/// resolution (which does real, if deterministic, file I/O).
+/// The uid/shell/`hide_users`/lock predicate (`docs/ARCHITECTURE.md`,
+/// "Decisions", Users row; for `locked`, see the module doc comment). Pure and
+/// unit-tested directly against [`Row`] fixtures, independent of [`to_user`]'s
+/// avatar resolution (which does real, if deterministic, file I/O).
 fn passes(row: &Row, config: &GreeterConfig) -> bool {
     if !(MIN_UID..=MAX_UID).contains(&row.uid) {
         return false;
@@ -400,14 +390,13 @@ fn passes(row: &Row, config: &GreeterConfig) -> bool {
     true
 }
 
-/// Filters `rows` and resolves each survivor's avatar into a [`User`]
-/// (PLAN.md's Stage 4 bullets 2 and 3 together: the filter step is what
-/// turns a `Row` into a `User`, and avatar resolution is how). "Pure" in
-/// the sense the orchestrator's note means it — no config globals, no
-/// network, no D-Bus — even though [`to_user`] does read the filesystem for
-/// icon files and `~/.face`; that reachable-and-deterministic file I/O is
-/// exactly what fixture-based tests below exercise, by pointing `Row`s at
-/// real temp files instead of the network or the bus.
+/// Filters `rows` and resolves each survivor's avatar into a [`User`] (the
+/// filter step is what turns a `Row` into a `User`, and avatar resolution is
+/// how). "Pure" in the sense of no config globals, no network, no D-Bus — even
+/// though [`to_user`] does read the filesystem for icon files and `~/.face`;
+/// that reachable-and-deterministic file I/O is exactly what fixture-based
+/// tests below exercise, by pointing `Row`s at real temp files instead of the
+/// network or the bus.
 fn filter(rows: Vec<Row>, config: &GreeterConfig) -> Vec<User> {
     rows.into_iter()
         .filter(|row| passes(row, config))
@@ -415,11 +404,11 @@ fn filter(rows: Vec<Row>, config: &GreeterConfig) -> Vec<User> {
         .collect()
 }
 
-/// Resolves one filtered [`Row`]'s avatar and produces the [`User`] Stage
-/// 5's tile view will read. Uses `saola_theme::avatar::Avatar::resolve`
-/// exactly as pinned (config/icon path, then `~/.face`, then initials) —
-/// see that function's own doc comment for the precedence and why it takes
-/// a decoder closure rather than doing the decode itself.
+/// Resolves one filtered [`Row`]'s avatar and produces the [`User`] the tile
+/// view reads. Uses `saola_theme::avatar::Avatar::resolve` exactly as pinned
+/// (config/icon path, then `~/.face`, then initials) — see that function's own
+/// doc comment for the precedence and why it takes a decoder closure rather
+/// than doing the decode itself.
 fn to_user(row: Row) -> User {
     // Two layers bound the pre-auth avatar read (security review L-2). The
     // theme's `max_bytes` cap (saola-theme-v0.14.0) refuses a candidate that
@@ -453,28 +442,27 @@ fn to_user(row: Row) -> User {
 
 /// The decoder `Avatar::resolve` calls for each candidate file's bytes.
 ///
-/// Deliberately **not** shared with `wallpaper::decode` (that function
-/// doesn't exist yet either — see `wallpaper.rs`'s module doc comment,
-/// which explicitly leaves this choice to Stage 4): the wallpaper caps at
-/// 3840 px because `ContentFit::Cover` may crop a nearly-4K source, while
-/// an avatar is drawn at a fixed, small on-screen size
-/// (`sizes.avatar_lock`, 88 px) no matter how large the source photo is, so
-/// downscaling here happens on every decode, not just for oversized inputs
-/// worth caching. Rolling a second small decode function reads more
-/// clearly than threading a cap parameter through a wallpaper-shaped API
-/// built for a different job.
+/// Deliberately **not** shared with `wallpaper::decode` (that function doesn't
+/// exist yet either — see `wallpaper.rs`'s module doc comment, which
+/// explicitly leaves this choice open): the wallpaper caps at 3840 px because
+/// `ContentFit::Cover` may crop a nearly-4K source, while an avatar is drawn
+/// at a fixed, small on-screen size (`sizes.avatar_lock`, 88 px) no matter how
+/// large the source photo is, so downscaling here happens on every decode, not
+/// just for oversized inputs worth caching. Rolling a second small decode
+/// function reads more clearly than threading a cap parameter through a
+/// wallpaper-shaped API built for a different job.
 ///
 /// Same fallback contract as `wallpaper.rs`'s decode path: unreadable bytes,
 /// an unrecognized format, or a decoded zero-width/zero-height image all
 /// return `None` — which `Avatar::resolve` treats as "try the next
 /// candidate," never a panic.
 fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
-    // **Stage 10, L-2** (docs/REVIEW-v0.1.md): explicit limits rather than
+    // **L-2** (docs/REVIEW-v0.1.md): explicit limits rather than
     // `image::load_from_memory`'s inherited `Limits::default()` — see
     // `AVATAR_DECODE_MAX_DIMENSION`/`AVATAR_DECODE_MAX_ALLOC_BYTES`'s doc
-    // comments. `with_guessed_format` must run before `limits` — it
-    // replaces the reader's format, not its limits — and `decode` consumes
-    // the reader, so `limits` has to be the last builder call before it.
+    // comments. `with_guessed_format` must run before `limits` — it replaces
+    // the reader's format, not its limits — and `decode` consumes the reader,
+    // so `limits` has to be the last builder call before it.
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -507,7 +495,7 @@ fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would

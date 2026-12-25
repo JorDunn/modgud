@@ -13,8 +13,7 @@
 //! .center_y(Fill)` that actually centers it on the greeter surface; this
 //! module only owns the two lines' layout relative to each other.
 //!
-//! # Type choices (PLAN.md Stage 3: "lock_clock (168) serif tabular, date at
-//! lock_date (22)")
+//! # Type choices
 //!
 //! - **Clock**: `typography.size.lock_clock` (168px), the display (serif)
 //!   face at its `weight.display` — tabular numerals are free (IBM Plex's

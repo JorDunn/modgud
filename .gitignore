@@ -1,1 +1,5 @@
 /target
+
+# Planning artifacts (local only, not committed)
+PLAN.md
+.claude/

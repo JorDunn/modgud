@@ -17,7 +17,8 @@
 //
 // Nested-niri dev/test runs exercise `modules::power::execute` as Jordan,
 // not `greeter`, so this rule's real behaviour is unverified until the
-// real-greetd smoke test (PLAN.md's Stage 10) runs as the `greeter` user.
+// real login test (https://github.com/JorDunn/modgud/issues/7) runs it as
+// the `greeter` user.
 polkit.addRule(function (action, subject) {
     var actions = [
         "org.freedesktop.login1.power-off",

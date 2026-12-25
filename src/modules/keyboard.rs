@@ -1,21 +1,19 @@
-//! The caps-lock heuristic and the XKB layout name (PLAN.md's Stage 6,
-//! Architecture module map: "keyboard-lock heuristic + niri-ipc layout
-//! name").
+//! The caps-lock heuristic and the XKB layout name (`docs/ARCHITECTURE.md`,
+//! "Decisions", Keyboard state row).
 //!
 //! # Why this module reads keystrokes `modules::reveal` never sees
 //!
-//! `modules::reveal::event_to_message` deliberately drops every key's
-//! content (Stage 5's `the_wake_message_carries_no_key_content` test pins
-//! this) — the reveal machine only ever learns *that* a key was pressed,
-//! never *which* one. The caps-lock heuristic needs the opposite: the exact
-//! [`iced::keyboard::Key`] and [`iced::keyboard::Modifiers`] of every
-//! keypress, including every character typed into the password field. So
-//! this module's [`Message::KeyEvent`] rides its **own**
-//! `iced::event::listen_with` in `main.rs`'s subscription batch — a second,
-//! independent listener, not a widened `reveal::Message` (Stage 5's
-//! handoff, "Gotchas for Stage 6"). The two listeners see the same raw
-//! events; they just extract different things from them, and neither one's
-//! output ever crosses into the other's message type.
+//! `modules::reveal::event_to_message` deliberately drops every key's content
+//! (its `the_wake_message_carries_no_key_content` test pins this) — the reveal
+//! machine only ever learns *that* a key was pressed, never *which* one. The
+//! caps-lock heuristic needs the opposite: the exact [`iced::keyboard::Key`]
+//! and [`iced::keyboard::Modifiers`] of every keypress, including every
+//! character typed into the password field. So this module's
+//! [`Message::KeyEvent`] rides its **own** `iced::event::listen_with` in
+//! `main.rs`'s subscription batch — a second, independent listener, not a
+//! widened `reveal::Message`. The two listeners see the same raw events; they
+//! just extract different things from them, and neither one's output ever
+//! crosses into the other's message type.
 //!
 //! **That means `KeyEvent` can carry a password character**, and iced logs
 //! `Message`'s `Debug` output in its own tracing (the same reasoning
@@ -26,16 +24,15 @@
 //!
 //! # The layout name
 //!
-//! Two niri-ipc calls, exactly as PLAN.md specifies rather than relying on
-//! the event stream's own "full state up-front" guarantee (niri-ipc's own
-//! `Request::EventStream` docs): a one-shot [`fetch_layouts`]
-//! (`Request::KeyboardLayouts`) run once from `main.rs`'s `boot`, then
-//! [`layout_stream`], a long-lived `EventStream` connection filtered to
-//! `KeyboardLayoutsChanged`/`KeyboardLayoutSwitched`. Keeping them separate
-//! makes the boot-time snapshot a plain, testable `async fn` rather than
-//! "the first event off a stream that also carries everything else niri
-//! reports" — and it means the layout name is on screen even if the event
-//! stream connection is momentarily behind.
+//! Two niri-ipc calls, deliberately, rather than relying on the event stream's
+//! own "full state up-front" guarantee (niri-ipc's own `Request::EventStream`
+//! docs): a one-shot [`fetch_layouts`] (`Request::KeyboardLayouts`) run once
+//! from `main.rs`'s `boot`, then [`layout_stream`], a long-lived `EventStream`
+//! connection filtered to `KeyboardLayoutsChanged`/`KeyboardLayoutSwitched`.
+//! Keeping them separate makes the boot-time snapshot a plain, testable `async
+//! fn` rather than "the first event off a stream that also carries everything
+//! else niri reports" — and it means the layout name is on screen even if the
+//! event stream connection is momentarily behind.
 //!
 //! No `$NIRI_SOCKET` (this crate's own `cargo test`, or any environment
 //! that is not a niri session) is not an error: both paths return
@@ -44,11 +41,11 @@
 //! first).
 //!
 //! Unlike saola-panel's `modules::niri` (`~/Developer/saola-panel/src/
-//! modules/niri.rs:440-475`, the pattern this stage was pointed at), there
-//! is only one consumer here and only one derived value, so this module
-//! skips that file's shared-bridge machinery and its exponential
-//! reconnect backoff — see [`RECONNECT_DELAY`]'s doc comment for why a
-//! fixed delay is enough for a single-compositor process.
+//! modules/niri.rs:440-475`, the pattern this module follows), there is only
+//! one consumer here and only one derived value, so this module skips that
+//! file's shared-bridge machinery and its exponential reconnect backoff — see
+//! [`RECONNECT_DELAY`]'s doc comment for why a fixed delay is enough for a
+//! single-compositor process.
 
 use std::ffi::OsStr;
 use std::time::Duration;
@@ -128,9 +125,8 @@ impl Keyboard {
         }
     }
 
-    /// The active layout's XKB name, only when more than one is configured
-    /// (PLAN.md: "shown only when more than one layout is configured") —
-    /// a machine with a single layout has nothing worth naming.
+    /// The active layout's XKB name, only when more than one is configured — a
+    /// machine with a single layout has nothing worth naming.
     fn layout_name(&self) -> Option<&str> {
         let layouts = self.layouts.as_ref()?;
         if layouts.names.len() < 2 {
@@ -148,11 +144,10 @@ impl Keyboard {
     ///
     /// **Rendered unconditionally by `main.rs`**, regardless of
     /// `Reveal::is_awake` — like `modules::power`'s cluster, and for the
-    /// identical reason (Stage 5's handoff: "`Reveal::view` returns
-    /// nothing at `Idle`... a caps-lock indicator that should show at rest
-    /// cannot live inside it"). PLAN.md's own wording ("shown ... under
-    /// the field") would hide it exactly when it matters most — before
-    /// the first keystroke, when a wrongly-cased password is easiest to
+    /// identical reason: `Reveal::view` returns nothing at `Idle`, so an
+    /// indicator that should show at rest cannot live inside it. Showing it
+    /// only under the field would hide it exactly when it matters most —
+    /// before the first keystroke, when a wrongly-cased password is easiest to
     /// avoid — so this deliberately shows at rest too.
     pub fn view<'a, M: 'a>(&self, t: &Theme) -> Element<'a, M> {
         let copy = match (self.caps.then_some("Caps Lock on"), self.layout_name()) {
@@ -180,27 +175,25 @@ impl Keyboard {
     }
 }
 
-/// The caps-lock guess, folded forward one keypress: `Named::CapsLock`
-/// flips it outright; a **cased** character infers it from whether the
-/// letter's case agrees with Shift (PLAN.md: `caps = c.is_uppercase() !=
-/// modifiers.shift()`); anything else (a digit, a function key, a
-/// modifier held alone) leaves the guess exactly as it was — there is
-/// nothing in those events to learn from.
+/// The caps-lock guess, folded forward one keypress: `Named::CapsLock` flips
+/// it outright; a **cased** character infers it from whether the letter's case
+/// agrees with Shift (`caps = c.is_uppercase() != modifiers.shift()`);
+/// anything else (a digit, a function key, a modifier held alone) leaves the
+/// guess exactly as it was — there is nothing in those events to learn from.
 ///
-/// **Stage 10, L-3** (docs/REVIEW-v0.1.md): the guard is `is_uppercase() ||
-/// is_lowercase()`, not `is_alphabetic()`. `is_alphabetic()` is also true
-/// for scripts with no case at all — Hebrew, Arabic, Devanagari, Thai, Han,
-/// Hiragana/Katakana — where `is_uppercase()` is always `false`, so PLAN.md's
-/// own formula reduced to `!modifiers.shift()`: "Caps Lock on" would appear
-/// on the very first keystroke of any of those layouts and never clear,
-/// since only a cased letter or a physical `CapsLock` press can change the
-/// guess back. `is_uppercase`/`is_lowercase` are the Unicode
-/// `Uppercase`/`Lowercase` properties, so a caseless letter now falls
-/// through to "nothing to learn from this event" — the same answer digits
-/// and function keys already get.
+/// **L-3** (docs/REVIEW-v0.1.md): the guard is `is_uppercase() ||
+/// is_lowercase()`, not `is_alphabetic()`. `is_alphabetic()` is also true for
+/// scripts with no case at all — Hebrew, Arabic, Devanagari, Thai, Han,
+/// Hiragana/Katakana — where `is_uppercase()` is always `false`, so the
+/// formula reduced to `!modifiers.shift()`: "Caps Lock on" would appear on the
+/// very first keystroke of any of those layouts and never clear, since only a
+/// cased letter or a physical `CapsLock` press can change the guess back.
+/// `is_uppercase`/`is_lowercase` are the Unicode `Uppercase`/`Lowercase`
+/// properties, so a caseless letter now falls through to "nothing to learn
+/// from this event" — the same answer digits and function keys already get.
 ///
 /// Pure function of its arguments — see `tests::CAPS_TABLE` for the case
-/// table this stage's task list asks for.
+/// table.
 fn next_caps(current: bool, key: &Key, modifiers: &Modifiers) -> bool {
     match key {
         Key::Named(Named::CapsLock) => !current,
@@ -342,7 +335,7 @@ mod tests {
         Key::Named(named)
     }
 
-    // ---- The caps heuristic table (this stage's task list) -----------
+    // ---- The caps heuristic table --------------------------------------
 
     #[test]
     fn caps_lock_toggles_regardless_of_the_current_guess() {
@@ -487,8 +480,7 @@ mod tests {
         assert_eq!(keyboard.layout_name(), None);
     }
 
-    // ---- Message hygiene (this stage's task list: keyboard events never
-    // carry key content) -------------------------------------------------
+    // ---- Message hygiene (keyboard events never print key content) -------
 
     /// The whole reason [`Message`]'s `Debug` is hand-written: a
     /// character typed into the password field passes through this

@@ -1,14 +1,14 @@
 //! The greeter's top-right battery readout, fed by UPower over D-Bus.
 //!
 //! A trimmed port of saola-panel's `modules::battery`: the zbus→iced bridge
-//! pattern (an async worker owns the D-Bus proxy and pushes snapshots
-//! through an `iced::stream` channel; the UI thread never touches D-Bus) is
-//! identical, but the *rendering* differs per PLAN.md's binding decision —
-//! "Battery | Port of the panel module. Always shown when present; glyph +
-//! percent; `accent_light` when charging" — where the panel went icon-only
-//! (2026-08-01) and moved the percentage into its popover, the greeter has
-//! no popover to put it in, so both the leveled glyph
-//! ([`saola_theme::icon::battery_icon`]) and the bare `NN%` render inline.
+//! pattern (an async worker owns the D-Bus proxy and pushes snapshots through
+//! an `iced::stream` channel; the UI thread never touches D-Bus) is identical,
+//! but the *rendering* follows `docs/ARCHITECTURE.md`'s Battery decision
+//! (shown when present; glyph and percentage; `accent_light` while charging):
+//! where the panel went icon-only (2026-08-01) and moved the percentage into
+//! its popover, the greeter has no popover to put it in, so both the leveled
+//! glyph ([`saola_theme::icon::battery_icon`]) and the bare `NN%` render
+//! inline.
 //!
 //! The panel's proxy also tracks `time_to_empty`/`time_to_full`/
 //! `energy_rate` for its popover's duration and wattage labels; none of

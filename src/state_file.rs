@@ -4,15 +4,16 @@
 //! Read once in `boot()`; written in exactly one place, the reveal state
 //! machine's `Effect::RecordStart` arm, atomically (tmp file + rename).
 //! `last-session-started-at` backs the "Session ended unexpectedly" message
-//! when a `start_session` handoff returns in under 60 s (PLAN.md's
-//! "Handoff" row). The state directory itself is created by tmpfiles.d
-//! (`0750 greeter greeter`), not by this crate.
+//! when a `start_session` handoff returns in under 60 s
+//! (`docs/ARCHITECTURE.md`, "Decisions", Handoff row). The state directory
+//! itself is created by tmpfiles.d (`0750 greeter greeter`), not by this
+//! crate.
 //!
-//! **2026-09-06**: this file was KDL through Stage 10 — see `config.rs`'s
-//! module doc comment and `CLAUDE.md`'s amendment for the format decision.
-//! The key names were already hyphenated and carried over unchanged; the
-//! wrapping `state { }` node did not, for the same reason `greeter.toml`
-//! dropped its own wrapper (nothing but this crate ever reads the file).
+//! This file was KDL until 2026-09-06 — see `config.rs`'s module doc comment
+//! for the format decision. The key names were already hyphenated and carried
+//! over unchanged; the wrapping `state { }` node did not, for the same reason
+//! `greeter.toml` dropped its own wrapper (nothing but this crate ever reads
+//! the file).
 //!
 //! # Schema
 //!
@@ -23,9 +24,9 @@
 //! ```
 //!
 //! Every field is independently optional, same resilience shape as
-//! `config.rs`: a missing file, an empty file, and a file naming only some
-//! of the three fields all parse without error — the fields simply come back
-//! `None`. `last-session` is Stage 7's session-pill memory:
+//! `config.rs`: a missing file, an empty file, and a file naming only some of
+//! the three fields all parse without error — the fields simply come back
+//! `None`. `last-session` is the session pills' memory:
 //! `modules::reveal::Reveal::new` reads it back to preselect a pill the same
 //! way `last-user` preselects a tile.
 //!
@@ -72,14 +73,14 @@ const STATE_FILE_NAME: &str = "state.toml";
 /// corrupt field degrades alone instead of taking the document with it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct State {
-    /// `last-user = "jordan"` — Stage 5's tile-preselection default.
+    /// `last-user = "jordan"` — the tile-preselection default.
     pub last_user: Option<String>,
     /// `last-session-started-at = 1725350000` — Unix seconds, written the
     /// instant `Effect::RecordStart` fires (before `start_session` is even
     /// called) so a start that never completes still leaves a timestamp the
     /// next boot can compare against.
     pub last_session_started_at: Option<u64>,
-    /// `last-session = "niri"` — Stage 7's remembered session-pill choice.
+    /// `last-session = "niri"` — the remembered session-pill choice.
     pub last_session: Option<String>,
 }
 
@@ -116,8 +117,8 @@ fn parse(contents: &str) -> State {
 /// file — see the module doc comment's "Why `write` is atomic" section.
 ///
 /// **The only production call site is `main.rs`'s `record_start`**, called
-/// from `Greeter::apply`'s `Effect::Start` arm (PLAN.md's Architecture:
-/// "written in exactly one place") — **Stage 7**.
+/// from `Greeter::apply`'s `Effect::Start` arm (`docs/ARCHITECTURE.md`,
+/// "Reveal state machine", State file).
 pub fn write(dir: &Path, state: &State) -> std::io::Result<()> {
     let path = state_path(dir);
     let tmp = path.with_extension("toml.tmp");
@@ -181,7 +182,7 @@ fn read_unsigned(table: &Table, name: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would

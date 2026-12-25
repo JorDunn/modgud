@@ -311,7 +311,7 @@ fn parse_millis(value: &str) -> Result<Duration, String> {
 /// Whether `path` looks like the *real* greetd's socket.
 ///
 /// greetd names its socket `/run/greetd.sock` or `/run/greetd-<pid>.sock`
-/// (PLAN.md's verified environment facts). Binding over it, or serving a
+/// (`docs/ARCHITECTURE.md`, "Environment"). Binding over it, or serving a
 /// scripted "authentication succeeded" on it, is the worst mistake available
 /// in this repo, so `fake-greetd` refuses outright.
 ///
@@ -518,7 +518,7 @@ fn error_kind(err: &greetd_ipc::codec::Error) -> &'static str {
 #[cfg(test)]
 pub mod testing {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -581,7 +581,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would

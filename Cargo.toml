@@ -8,8 +8,8 @@ license = "MIT OR Apache-2.0"
 # `tag` and `version` must move together: `version` names the crate version
 # inside the tagged checkout, and cargo errors loudly if they disagree — see
 # saola-panel's Cargo.toml for the full history of why that's the point, not
-# a nuisance. Pinned to v0.13.0 (PLAN.md Architecture decision, "Theme"
-# row) so this crate reads the exact token set the greeter's design was
+# a nuisance. Pinned to v0.15.0 (docs/ARCHITECTURE.md, "Decisions",
+# Theme row) so this crate reads the exact token set the greeter's design was
 # verified against: `avatar::{Avatar, resolve, initials_from, view}`,
 # `style::button::selection_tile`, `style::container::{scrim, ScrimKind,
 # disc}`, `style::text_input::{prompt, prompt_rejected}`,
@@ -28,8 +28,8 @@ saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-the
 # siblings' `Cargo.lock` (`iced 0.14.0`, `registry+…crates.io-index`) — no
 # git rev, no `[patch]`.
 iced = { version = "0.14", features = ["tokio", "svg", "image", "advanced"] }
-# greetd's own IPC protocol crate (PLAN.md Architecture: "Backend | greetd
-# IPC only"). `tokio-codec` gives the `tokio_util::codec` `Encoder`/`Decoder`
+# greetd's own IPC protocol crate (docs/ARCHITECTURE.md, "Decisions",
+# Backend row). `tokio-codec` gives the `tokio_util::codec` `Encoder`/`Decoder`
 # impls `src/greetd.rs`'s `UnixStream` framing needs; default features are
 # otherwise unused here (this crate is a greetd *client*, not the daemon).
 greetd_ipc = { version = "0.10", features = ["tokio-codec"] }
@@ -42,7 +42,7 @@ greetd_ipc = { version = "0.10", features = ["tokio-codec"] }
 # constructs the single runtime this crate's tokio code runs on; Cargo
 # unifies these feature flags onto that one runtime rather than building a
 # private copy.
-# `rt` and `macros` were added in Stage 2 for `#[tokio::test]`: the attribute
+# `rt` and `macros` are there for `#[tokio::test]`: the attribute
 # macro lives behind `macros`, and it builds a current-thread runtime, which
 # needs `rt`. They cost nothing at run time in the app itself — iced's own
 # `tokio` feature already pulls the same runtime in, and Cargo unifies these
@@ -89,8 +89,8 @@ serde_json = "1"
 # `Display` impl, which is what escapes a quote or backslash in a username.
 toml = "0.9"
 # Password buffers (`backend::Password`) are zeroized immediately after
-# `greetd.rs` writes them to the socket (PLAN.md's security invariants) —
-# this is the only crate in the tree that does that zeroing.
+# `greetd.rs` writes them to the socket (docs/ARCHITECTURE.md, "Security
+# invariants") — this is the only crate in the tree that does that zeroing.
 zeroize = "1"
 # `modules/clock.rs` (lock_clock/lock_date tokens) and the state file's
 # `last-session-started-at` timestamp.
