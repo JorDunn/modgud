@@ -300,7 +300,11 @@ impl Greeter {
         let state = state_file::read(&config.state_dir);
 
         let wallpaper_task = Task::perform(
-            wallpaper::load_task(config.wallpaper.clone(), config.state_dir.clone()),
+            wallpaper::load_task(
+                config.wallpaper.clone(),
+                config.state_dir.clone(),
+                config.wallpaper_named,
+            ),
             Message::WallpaperLoaded,
         );
 

@@ -32,7 +32,7 @@ Binding. Each row is the current behavior.
 | Power | Shut down, restart and suspend through logind on the system bus, always with `interactive = false`. A polkit rule in `contrib/` allows them for the `greeter` user. Each needs a second activation between 250 ms and 3 s after the first. |
 | Battery | Shown when a battery is present: glyph and percentage, `accent_light` while charging. |
 | Temperature | Not shown, as the style guide asks. Outdoor temperature would need a network call from the login screen. |
-| Wallpaper | Modgud paints it, by default from `/usr/share/midgard/wallpaper.png`. Any failure falls back to plain Ink. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
+| Wallpaper | No image is shipped, and the plain Ink background is the intended default. To add one, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to plain Ink, with a warning, except a missing file at the default path that the config does not name. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
 | Config | TOML at `/etc/xdg/midgard/greeter.toml`, or the file named by `$MIDGARD_GREETER_CONFIG`. Read once at start. A bad file or value gives a warning and the default, never a failure to start. |
 | State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
@@ -283,8 +283,8 @@ Binding. A change that breaks one of these is a security defect.
     are on [#7](https://github.com/JorDunn/modgud/issues/7). The polkit rule is
     not proven to be needed: logind allowed the same actions without it, because
     the greeter is the active local session.
--   **Nothing installs a default wallpaper.** The lock screen must also be
-    pointed at the same image for the two screens to match.
+-   **A wallpaper is set twice.** The lock screen must be pointed at the same
+    image for the two screens to match.
 -   **AccountsService is not running on the development machine**, so only the
     `/etc/passwd` path is exercised there. That path cannot see locked accounts.
 -   **Session commands are split on whitespace only.**

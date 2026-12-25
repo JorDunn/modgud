@@ -57,9 +57,10 @@
 //! file that sets every knob to its default all parse to the exact same
 //! [`GreeterConfig::default`]. Defaults:
 //!
-//!   - `wallpaper` — `/usr/share/midgard/wallpaper.png`. Passed to
-//!     `wallpaper::load`, which falls back to solid ink on any decode
-//!     failure — this loader does not check the path exists.
+//!   - `wallpaper` — `/usr/share/midgard/wallpaper.png`. No image is shipped
+//!     there, so the plain ink background is the normal default. Passed to
+//!     `wallpaper::load`, which falls back to ink on any failure — this
+//!     loader does not check the path exists.
 //!   - `session-command` — `niri-session`. Whitespace-split by
 //!     `modules::session`; this loader hands back the raw string.
 //!   - `show-sessions` — `false`. Session pills stay hidden until turned on.
@@ -123,6 +124,10 @@ const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 pub struct GreeterConfig {
     /// `wallpaper = "path"` — see the module doc comment's schema section.
     pub wallpaper: PathBuf,
+    /// Whether the file has a `wallpaper` key at all, even one that spells
+    /// out the default path. A missing file at a path nobody asked for is
+    /// normal (no image is shipped), so only a named one gets a warning.
+    pub wallpaper_named: bool,
     /// `session-command = "cmd"` — the default session when `show-sessions` is
     /// off, or when no `.desktop` file names it explicitly. Consumed
     /// whitespace-split by `modules::session`; this loader keeps it as one
@@ -149,6 +154,7 @@ impl Default for GreeterConfig {
     fn default() -> Self {
         GreeterConfig {
             wallpaper: PathBuf::from(DEFAULT_WALLPAPER),
+            wallpaper_named: false,
             session_command: DEFAULT_SESSION_COMMAND.to_string(),
             show_sessions: false,
             show_user_list: true,
@@ -228,6 +234,7 @@ impl GreeterConfig {
         let wallpaper = read_str(&body, "wallpaper")
             .map(PathBuf::from)
             .unwrap_or(default.wallpaper);
+        let wallpaper_named = body.contains_key("wallpaper");
         let session_command = read_session_command(&body).unwrap_or(default.session_command);
         let show_sessions = read_bool(&body, "show-sessions").unwrap_or(default.show_sessions);
         let show_user_list = read_bool(&body, "show-user-list").unwrap_or(default.show_user_list);
@@ -239,6 +246,7 @@ impl GreeterConfig {
 
         Ok(GreeterConfig {
             wallpaper,
+            wallpaper_named,
             session_command,
             show_sessions,
             show_user_list,
@@ -411,6 +419,7 @@ mod tests {
             config,
             GreeterConfig {
                 wallpaper: PathBuf::from("/opt/wallpapers/dune.png"),
+                wallpaper_named: true,
                 session_command: "sway-session".to_string(),
                 show_sessions: true,
                 show_user_list: false,
@@ -436,6 +445,21 @@ mod tests {
                 ..GreeterConfig::default()
             }
         );
+    }
+
+    /// Spelling out the default path still counts as naming it, so that a
+    /// missing file there is reported. So does a value of the wrong type:
+    /// whoever wrote the key expected an image.
+    #[test]
+    fn a_wallpaper_key_counts_as_named() {
+        for toml in [
+            r#"wallpaper = "/usr/share/midgard/wallpaper.png""#,
+            "wallpaper = 3",
+        ] {
+            let config = GreeterConfig::parse(toml).expect("well-formed TOML");
+            assert!(config.wallpaper_named, "{toml}");
+        }
+        assert!(!GreeterConfig::default().wallpaper_named);
     }
 
     /// A non-boolean `show-sessions` warns and defaults just that knob —
@@ -546,6 +570,7 @@ mod tests {
             config,
             GreeterConfig {
                 wallpaper: PathBuf::from("/opt/wallpapers/dune.png"),
+                wallpaper_named: true,
                 ..GreeterConfig::default()
             }
         );

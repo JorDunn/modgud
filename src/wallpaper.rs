@@ -21,10 +21,13 @@
 //!
 //! Every failure mode here — unreadable file, undecodable bytes, a decoded
 //! image with a zero width or height — returns `None` and logs one
-//! `eprintln!` explaining why. `None` reaching `main.rs`'s `Greeter::view`
-//! means "draw the ink surface instead," the same fallback for every
-//! failure mode; callers do not need to (and must not) distinguish them. A
-//! greeter must always come up (`CLAUDE.md`'s panic-surface rule), so
+//! `eprintln!` explaining why. The one exception is not a failure: no image
+//! is shipped, so nothing at the default path, with no `wallpaper` key in the
+//! config, returns `None` without a word.
+//!
+//! `None` reaching `main.rs`'s `Greeter::view` means "draw the ink surface
+//! instead," the same fallback in every case; callers do not need to (and must
+//! not) distinguish them. A greeter must always come up (`CLAUDE.md`'s panic-surface rule), so
 //! nothing here panics, unwraps, or expects on a path fed by a config file
 //! or a file on disk.
 //!
@@ -100,17 +103,21 @@ const CACHE_FILE_NAME: &str = "wallpaper.rgba";
 /// under `state_dir`. See the module doc comment for the fallback contract
 /// (every failure degrades to `None`, logged, except a cache *write*
 /// failure, which is silent) and why `Handle::from_rgba` specifically.
-pub fn load(path: &Path, state_dir: &Path) -> Option<Handle> {
+/// `named_by_config` says whether the config asked for `path`; see
+/// [`is_worth_a_warning`].
+pub fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Handle> {
     // Metadata first, not the file contents: on a cache hit the source
     // image's bytes are never read at all — its (path, mtime, size) key is
     // all that's needed to know the cache is still current.
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(err) => {
-            eprintln!(
-                "modgud: wallpaper {} is not readable ({err}) — falling back to ink",
-                path.display()
-            );
+            if is_worth_a_warning(&err, named_by_config) {
+                eprintln!(
+                    "modgud: wallpaper {} is not readable ({err}) — falling back to ink",
+                    path.display()
+                );
+            }
             return None;
         }
     };
@@ -162,6 +169,14 @@ pub fn load(path: &Path, state_dir: &Path) -> Option<Handle> {
     }
 
     Some(Handle::from_rgba(width, height, pixels))
+}
+
+/// Whether a failed look at the wallpaper is worth a line in the log.
+///
+/// Only one case is silent: nothing exists at a path the config did not name.
+/// No image is shipped, so that is the normal install.
+fn is_worth_a_warning(err: &std::io::Error, named_by_config: bool) -> bool {
+    named_by_config || err.kind() != std::io::ErrorKind::NotFound
 }
 
 /// The cache's freshness key: a hash of the source's path, mtime, and byte
@@ -264,9 +279,10 @@ fn scale_to_cap(image: DynamicImage, cap: u32) -> DynamicImage {
 pub fn load_task(
     path: PathBuf,
     state_dir: PathBuf,
+    named_by_config: bool,
 ) -> Pin<Box<dyn Future<Output = Option<Handle>> + Send>> {
     Box::pin(async move {
-        let work = move || load(&path, &state_dir);
+        let work = move || load(&path, &state_dir, named_by_config);
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => handle.spawn_blocking(work).await.unwrap_or(None),
             Err(_) => {
@@ -323,7 +339,7 @@ mod tests {
         let path = state_dir.join("source.png");
         std::fs::write(&path, tiny_png_bytes()).unwrap();
 
-        let result = load(&path, &state_dir);
+        let result = load(&path, &state_dir, true);
 
         std::fs::remove_dir_all(&state_dir).ok();
         assert!(result.is_some());
@@ -338,7 +354,39 @@ mod tests {
         ));
         std::fs::remove_file(&path).ok();
 
-        assert!(load(&path, &dir).is_none());
+        assert!(load(&path, &dir, true).is_none());
+    }
+
+    /// No image is shipped, so nothing at the default path is the normal
+    /// case and says nothing. A named path that is missing is a mistake.
+    #[test]
+    fn only_a_named_missing_wallpaper_is_worth_a_warning() {
+        let path = std::env::temp_dir().join(format!(
+            "modgud-test-wallpaper-unshipped-{}.png",
+            std::process::id()
+        ));
+        std::fs::remove_file(&path).ok();
+        let err = std::fs::metadata(&path).unwrap_err();
+
+        assert!(!is_worth_a_warning(&err, false));
+        assert!(is_worth_a_warning(&err, true));
+    }
+
+    /// A file that is there but out of reach warns, named or not. A path
+    /// that runs through a regular file gives such an error for any user,
+    /// root included.
+    #[test]
+    fn an_unreadable_wallpaper_is_always_worth_a_warning() {
+        let file = std::env::temp_dir().join(format!(
+            "modgud-test-wallpaper-notdir-{}",
+            std::process::id()
+        ));
+        std::fs::write(&file, b"").unwrap();
+        let err = std::fs::metadata(file.join("wallpaper.png")).unwrap_err();
+        std::fs::remove_file(&file).ok();
+
+        assert!(is_worth_a_warning(&err, false));
+        assert!(is_worth_a_warning(&err, true));
     }
 
     /// Undecodable bytes at a real path also fall back to `None`, exercised
@@ -354,7 +402,7 @@ mod tests {
         ));
         std::fs::write(&path, b"not an image").unwrap();
 
-        let result = load(&path, &dir);
+        let result = load(&path, &dir, true);
 
         std::fs::remove_file(&path).ok();
         assert!(result.is_none());
@@ -445,8 +493,8 @@ mod tests {
         let wallpaper_path = state_dir.join("source.png");
         std::fs::write(&wallpaper_path, tiny_png_bytes()).unwrap();
 
-        let first = load(&wallpaper_path, &state_dir);
-        let second = load(&wallpaper_path, &state_dir);
+        let first = load(&wallpaper_path, &state_dir, true);
+        let second = load(&wallpaper_path, &state_dir, true);
 
         std::fs::remove_dir_all(&state_dir).ok();
         assert!(first.is_some());
@@ -470,7 +518,7 @@ mod tests {
         ));
         std::fs::write(&wallpaper_path, tiny_png_bytes()).unwrap();
 
-        let result = load(&wallpaper_path, &missing_state_dir);
+        let result = load(&wallpaper_path, &missing_state_dir, true);
 
         std::fs::remove_file(&wallpaper_path).ok();
         assert!(result.is_some());

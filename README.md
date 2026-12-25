@@ -6,8 +6,9 @@ screen. Its command and package name is `modgud`; `midgard-greeter` is
 an alias for the command.
 
 The login screen looks like the Midgard lock screen. The login screen shows
-a wallpaper, a clock, and a date. Unlike the lock screen, it shows no
-temperature, as the style guide asks. Below those three, the login screen
+a clock and a date, on a plain dark background or on your own wallpaper.
+Unlike the lock screen, it shows no temperature, as the style guide asks.
+Below the clock and date, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
 Every color and size comes from saola-theme, at
 https://github.com/JorDunn/libmidgard. Modgud sets no color or
@@ -150,7 +151,9 @@ sudo install -Dm644 contrib/niri-greeter.kdl /etc/greetd/niri-greeter.kdl
 # Done.
 ```
 
-Put your own wallpaper file at this path. See "The wallpaper note" below.
+This step is optional. Modgud ships no wallpaper, and the plain dark
+background is the intended default. To show an image instead, put your own
+file at this path. See "The wallpaper note" below.
 
 ```bash
 sudo install -Dm644 <your-wallpaper-file> /usr/share/midgard/wallpaper.png
@@ -222,9 +225,15 @@ hide-users = ["gdm", "sddm"]
 ```
 
 The config key `wallpaper` names the path to the background image. Its
-default is `/usr/share/midgard/wallpaper.png`. On a missing or unreadable
-file, Modgud falls back to a plain background color, never to an
-error screen.
+default is `/usr/share/midgard/wallpaper.png`. Modgud ships no image there,
+and the plain dark background is the intended default. To add an image,
+install it at that path, or set this key to its path. The `greeter` user must
+be able to read the file.
+
+On a missing or unreadable file, Modgud falls back to the plain background
+color, never to an error screen. Modgud also writes a warning to its log. A
+missing file at the default path gives no warning when your config does not
+set `wallpaper`.
 
 The config key `session-command` names the command Modgud hands to
 greetd. Its default is `niri-session`. Modgud uses this command
