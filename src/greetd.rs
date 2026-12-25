@@ -7,15 +7,15 @@
 //!
 //! # Why the mutex, and what it guarantees
 //!
-//! greetd's protocol is a strict request/response lockstep on a single
-//! stream: there are no message ids, so a reply belongs to whichever request
-//! went out last. Holding the mutex across *both* the write and the read is
-//! what makes "exactly one request in flight" true. It also settles the
-//! race PLAN.md's reveal machine can produce — a 30 s idle timeout firing
-//! `cancel_session` while a `respond` is still waiting for PAM. The cancel
-//! does not jump the queue and does not corrupt the stream; it waits, sends,
-//! and gets its own reply. The reveal machine's `Cancelling` state is what
-//! discards the now-stale `Step` the `respond` produces.
+//! greetd's protocol is a strict request/response lockstep on a single stream:
+//! there are no message ids, so a reply belongs to whichever request went out
+//! last. Holding the mutex across *both* the write and the read is what makes
+//! "exactly one request in flight" true. It also settles the race the reveal
+//! machine can produce — a 30 s idle timeout firing `cancel_session` while a
+//! `respond` is still waiting for PAM. The cancel does not jump the queue and
+//! does not corrupt the stream; it waits, sends, and gets its own reply. The
+//! reveal machine's `Cancelling` state is what discards the now-stale `Step`
+//! the `respond` produces.
 //!
 //! # Why `Option<UnixStream>`
 //!
@@ -28,11 +28,11 @@
 //!
 //! # Password hygiene
 //!
-//! `Request::PostAuthMessageResponse` needs an owned `String`, so the
-//! password is copied out of its `Zeroizing` buffer to build the request.
+//! `Request::PostAuthMessageResponse` needs an owned `String`, so the password
+//! is copied out of its `Zeroizing` buffer to build the request.
 //! [`round_trip`] zeroizes that copy the moment the write returns, on every
-//! path including the error path. What remains outside this crate's control,
-//! for the Stage 9 audit:
+//! path including the error path. What remains outside this crate's control
+//! (docs/REVIEW-v0.1.md, I-2):
 //!
 //! - the `Vec<u8>` `serde_json::to_vec` builds inside `greetd_ipc`'s
 //!   `write_to`, freed but not zeroed;
@@ -45,11 +45,11 @@
 //!
 //! # Logging
 //!
-//! Request *variant names* only — never a request body, never a response
-//! body, never a codec error's payload (PLAN.md's security invariants). The
-//! crate has no `log`/`tracing` dependency yet, so this is `eprintln!`;
-//! swapping it for a real logger is a mechanical change confined to
-//! [`log_request`].
+//! Request *variant names* only — never a request body, never a response body,
+//! never a codec error's payload (`docs/ARCHITECTURE.md`, "Security
+//! invariants"). The crate has no `log`/`tracing` dependency yet, so this is
+//! `eprintln!`; swapping it for a real logger is a mechanical change confined
+//! to [`log_request`].
 
 use std::ffi::OsString;
 use std::fmt;
@@ -67,9 +67,9 @@ use crate::backend::{Backend, Password, Step, StepFuture};
 /// Shown when the socket has already been taken out of service by an
 /// earlier transport error, or was never there.
 ///
-/// `pub(crate)` since Stage 5: `main.rs` renders the same sentence when the
-/// reveal machine asks for a `Backend` call and there is no connected
-/// backend to make it with, so the two paths cannot drift apart.
+/// `pub(crate)` because `main.rs` renders the same sentence when the reveal
+/// machine asks for a `Backend` call and there is no connected backend to make
+/// it with, so the two paths cannot drift apart.
 pub(crate) const NOT_CONNECTED: &str =
     "The login service is no longer reachable. Restart the greeter.";
 
@@ -176,8 +176,9 @@ fn map_response(response: Response) -> Step {
         },
         Response::Success => Step::Success,
         // `auth_error` is not fatal to the greeter, but it *is* fatal to the
-        // session: greetd has already torn it down, so the reveal machine
-        // must issue a fresh `create_session` rather than another `respond`.
+        // session: another `respond` cannot continue it. greetd still holds
+        // it, though, and refuses a fresh `create_session` until it gets a
+        // `cancel_session` (issue #15).
         Response::Error {
             error_type: ErrorType::AuthError,
             description,
@@ -194,12 +195,12 @@ fn map_response(response: Response) -> Step {
 /// Zeroizes the password copy a [`Request::PostAuthMessageResponse`] holds,
 /// if any. A no-op for every other variant.
 ///
-/// **Stage 10, L-1** (docs/REVIEW-v0.1.md): pulled out of [`round_trip`] so
-/// there is exactly one place doing this, called from **both** of that
-/// function's exits — the early return on a retired socket, and the
-/// original post-write site. Before this, only the second call site
-/// existed, so a `respond` that found the socket already retired dropped
-/// its plain `String` copy of the password unwiped.
+/// **L-1** (docs/REVIEW-v0.1.md): pulled out of [`round_trip`] so there is
+/// exactly one place doing this, called from **both** of that function's exits
+/// — the early return on a retired socket, and the original post-write site.
+/// Before this, only the second call site existed, so a `respond` that found
+/// the socket already retired dropped its plain `String` copy of the password
+/// unwiped.
 fn wipe(request: &mut Request) {
     if let Request::PostAuthMessageResponse {
         response: Some(secret),
@@ -291,7 +292,7 @@ impl GreetdBackend {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -401,15 +402,17 @@ mod tests {
         );
         assert!(matches!(backend.respond(password()).await, Step::Failed(_)));
 
-        // greetd destroyed the session on `auth_error`: answering again is
-        // not another prompt, it is an error. This is exactly why the reveal
-        // machine re-creates the session after its failure delay.
+        // The session cannot continue after `auth_error`: answering again is
+        // not another prompt, it is an error. This is why the reveal machine
+        // re-creates the session after its failure delay.
         assert!(matches!(
             backend.respond(password()).await,
             Step::Unavailable(_)
         ));
 
-        // And a fresh `create_session` does start over.
+        // And a fresh `create_session` does start over. That is the fake
+        // server's behavior: the real greetd refuses it until it gets a
+        // `cancel_session` (issue #15).
         assert_eq!(
             backend.create_session("jordan".to_string()).await,
             prompt("Password:")
@@ -535,11 +538,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancel_racing_a_pending_respond_is_serialised_not_interleaved() {
-        // PLAN.md's cancel race: the 30 s idle timeout can fire
-        // `cancel_session` while a `respond` is still in flight. The mutex
-        // must make the cancel wait rather than write into the middle of the
-        // other exchange — if it did not, the two replies would be paired
-        // with the wrong requests and this test would see them swapped.
+        // The cancel race (`docs/ARCHITECTURE.md`, "Reveal state machine"):
+        // the 30 s idle timeout can fire `cancel_session` while a `respond` is
+        // still in flight. The mutex must make the cancel wait rather than
+        // write into the middle of the other exchange — if it did not, the two
+        // replies would be paired with the wrong requests and this test would
+        // see them swapped.
         let cfg = Config {
             scenario: Scenario::PasswordOk,
             reply_delay: Duration::from_millis(40),

@@ -8,9 +8,8 @@
 //! - **Default** (`show_sessions #false`, the config default) — exactly one
 //!   [`Session`], built by [`default_list`] from `session_command`,
 //!   whitespace-split. A `session_command` whose path or an argument itself
-//!   contains a space cannot be expressed this way — PLAN.md's Stage 7
-//!   bullet 1 asks for the split and for this limitation to be documented,
-//!   not fixed, in v0.1.
+//!   contains a space cannot be expressed this way — a known limitation
+//!   (`docs/ARCHITECTURE.md`, "Open risks").
 //! - **Discovered** (`show_sessions #true`) — every
 //!   `/usr/share/wayland-sessions/*.desktop` file, parsed for `Name`,
 //!   `Exec` and `DesktopNames`, sorted by display name. Falls back to
@@ -29,20 +28,20 @@
 //!    of small files under one directory — the same "one small read, not
 //!    worth a `Task`" reasoning `state_file.rs`'s own module doc comment
 //!    gives for reading `state.toml` synchronously in `boot()`.
-//! 2. Doing this asynchronously would reopen a real race that Stage 4/5's
-//!    `users`/`Roster` design deliberately tolerates only because tiles
-//!    have nothing to submit before the roster arrives: a login submitted
-//!    before a `Task` resolved would hand `Reveal::hand_off` an empty list
-//!    and abandon a session that greetd was otherwise ready to start.
+//! 2. Doing this asynchronously would reopen a real race that the
+//!    `users`/`Roster` design deliberately tolerates only because tiles have
+//!    nothing to submit before the roster arrives: a login submitted before a
+//!    `Task` resolved would hand `Reveal::hand_off` an empty list and abandon
+//!    a session that greetd was otherwise ready to start.
 
 use std::path::Path;
 
 use crate::config::GreeterConfig;
 
-/// `XDG_CURRENT_DESKTOP`'s value when a session names no `DesktopNames` at
-/// all — always true for [`default_list`]'s single entry, and true for any
-/// hand-written `.desktop` file that omits the key. PLAN.md's Stage 7
-/// bullet 2 names this literal fallback.
+/// `XDG_CURRENT_DESKTOP`'s value when a session names no `DesktopNames` at all
+/// — always true for [`default_list`]'s single entry, and true for any
+/// hand-written `.desktop` file that omits the key. Modgud targets niri, so
+/// that is the literal fallback.
 const DEFAULT_DESKTOP_NAME: &str = "niri";
 
 /// Where discovered sessions live on a real system. A `const` for the same
@@ -51,8 +50,8 @@ const DEFAULT_DESKTOP_NAME: &str = "niri";
 /// ([`discover_dir`]) take a path directly instead.
 const WAYLAND_SESSIONS_DIR: &str = "/usr/share/wayland-sessions";
 
-/// One selectable session: what [`crate::backend::Backend::start_session`]
-/// is handed, and what one pill in the Stage 7 row shows.
+/// One selectable session: what [`crate::backend::Backend::start_session`] is
+/// handed, and what one pill in the session row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
     /// The pill's label — a `.desktop` file's `Name`, or the raw
@@ -68,11 +67,10 @@ pub struct Session {
 }
 
 impl Session {
-    /// `XDG_CURRENT_DESKTOP`'s value for this session (PLAN.md's Stage 7
-    /// bullet 2: `"XDG_CURRENT_DESKTOP=<desktop_names or niri>"`). The XDG
-    /// desktop-entry spec joins a `DesktopNames` list with `:`, so this
-    /// does too, rather than inventing a different separator for the
-    /// environment variable.
+    /// `XDG_CURRENT_DESKTOP`'s value for this session (its desktop names, or
+    /// `niri`). The XDG desktop-entry spec joins a `DesktopNames` list with
+    /// `:`, so this does too, rather than inventing a different separator for
+    /// the environment variable.
     pub fn xdg_current_desktop(&self) -> String {
         if self.desktop_names.is_empty() {
             DEFAULT_DESKTOP_NAME.to_string()
@@ -177,13 +175,12 @@ fn discover_dir(dir: &Path) -> List {
 /// on the pill.
 ///
 /// Deliberately minimal: no `%f`/`%u` field-code stripping, no `TryExec`
-/// check, no locale-suffixed `Name[xx]` — the same "whitespace split,
-/// document the limitation" spirit as [`default_list`]'s `Exec` handling.
-/// niri's own shipped `.desktop` file (this stage's required reading) needs
-/// none of it. Keys are read only from the first `[Desktop Entry]` group —
-/// a later `[Desktop Action ...]` group (a right-click menu entry some
-/// `.desktop` files carry) has its own `Name`/`Exec` and must not shadow
-/// the main entry's.
+/// check, no locale-suffixed `Name[xx]` — the same "whitespace split, document
+/// the limitation" spirit as [`default_list`]'s `Exec` handling. niri's own
+/// shipped `.desktop` file needs none of it. Keys are read only from the first
+/// `[Desktop Entry]` group — a later `[Desktop Action ...]` group (a
+/// right-click menu entry some `.desktop` files carry) has its own
+/// `Name`/`Exec` and must not shadow the main entry's.
 fn parse_desktop(contents: &str) -> Option<Session> {
     let mut name = None;
     let mut exec = None;
@@ -240,7 +237,7 @@ fn parse_desktop(contents: &str) -> Option<Session> {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -318,8 +315,7 @@ mod tests {
 
     #[test]
     fn parses_niris_own_shipped_desktop_file() {
-        // Verbatim `/usr/share/wayland-sessions/niri.desktop` (this
-        // stage's required reading).
+        // Verbatim `/usr/share/wayland-sessions/niri.desktop`.
         let contents = "[Desktop Entry]\n\
 Name=Niri\n\
 Comment=A scrollable-tiling Wayland compositor\n\

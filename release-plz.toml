@@ -1,9 +1,8 @@
 # release-plz — per-crate semver bumps, changelogs, tags, and GitHub releases,
 # all derived from Conventional Commits. Docs: https://release-plz.dev
 #
-# Copied from saola-panel's release-plz.toml (PLAN.md Stage 7: "mirror the
-# panel's release setup") — same config, this repo's own comments where the
-# reasoning differs. Run by `.github/workflows/release-plz.yml` on every push
+# Copied from saola-panel's release-plz.toml — same config, this
+# repo's own comments where the reasoning differs. Run by `.github/workflows/release-plz.yml` on every push
 # to main (same shape as the panel's: a release-pr job that opens/updates the
 # version-bump PR, and a release job that tags once that PR merges).
 

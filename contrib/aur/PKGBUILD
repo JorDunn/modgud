@@ -19,9 +19,9 @@ license=('MIT OR Apache-2.0')
 # owns the PAM conversation. `greetd` is a hard runtime dependency because
 # this package's whole job is running *as* a greetd session command; `niri`
 # and `swayidle` because contrib/niri-greeter.kdl (installed by this
-# package) spawns both by name at startup (PLAN.md's "Host" and "Idle"
-# rows). Same `ldd`-plus-dlopen reasoning as the siblings' depends= lines
-# for the rest: libxkbcommon (keyboard handling), libwayland (the client
+# package) spawns both by name at startup (docs/ARCHITECTURE.md,
+# "Decisions", Host and Idle rows). Same `ldd`-plus-dlopen reasoning as the
+# siblings' depends= lines for the rest: libxkbcommon (keyboard handling), libwayland (the client
 # stack), and the Vulkan loader (wgpu's default backend) are runtime-only,
 # dlopened by the iced/wgpu stack rather than link-time dependencies `ldd`
 # would show.

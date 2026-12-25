@@ -2,20 +2,20 @@
 //! greeter's own configuration file.
 //!
 //! Port of saola-lockscreen's `config.rs` (same parse-by-hand approach, same
-//! resilience rules — see that crate's `config.rs` for the fuller
-//! rationale), with one deliberate difference: **this loader never reads
-//! `$HOME` or any XDG variable**. The greeter process's home directory is
-//! `/` (PLAN.md's "Verified environment facts"), so there is no per-user
-//! config location to fall back to the way the lockscreen falls back to
-//! `~/.config/saola/lockscreen.toml` — `$MIDGARD_GREETER_CONFIG` is a full file
-//! path override, not a directory rung in a chain. The default,
+//! resilience rules — see that crate's `config.rs` for the fuller rationale),
+//! with one deliberate difference: **this loader never reads `$HOME` or any
+//! XDG variable**. The greeter process's home directory is `/`
+//! (`docs/ARCHITECTURE.md`, "Environment"), so there is no per-user config
+//! location to fall back to the way the lockscreen falls back to
+//! `~/.config/saola/lockscreen.toml` — `$MIDGARD_GREETER_CONFIG` is a full
+//! file path override, not a directory rung in a chain. The default,
 //! `/etc/xdg/midgard/greeter.toml`, is a fixed path too: it is not looked up
 //! through `$XDG_CONFIG_DIRS`.
 //!
 //! # Why TOML, and why by hand (teaching note)
 //!
-//! **2026-09-06**: this module was KDL through Stage 10; the config-format
-//! decision (made with Jordan, see `CLAUDE.md`'s amendment) moved both of
+//! This module read KDL until 2026-09-06, when the config-format decision
+//! (`docs/ARCHITECTURE.md`, "Decisions", Config and State rows) moved both of
 //! this crate's own on-disk files to TOML, matching the family standard
 //! saola-capture and saola-files already set. See `Cargo.toml`'s `toml`
 //! dependency essay for the crate pick.
@@ -53,21 +53,21 @@
 //! state-dir = "/var/lib/midgard-greeter"
 //! ```
 //!
-//! Every knob is independently optional — a missing file, an empty file, and
-//! a file that sets every knob to its default all parse to the exact same
-//! [`GreeterConfig::default`]. Defaults (PLAN.md's Stage 3 instructions):
+//! Every knob is independently optional — a missing file, an empty file, and a
+//! file that sets every knob to its default all parse to the exact same
+//! [`GreeterConfig::default`]. Defaults:
 //!
 //!   - `wallpaper` — `/usr/share/midgard/wallpaper.png`. Passed to
 //!     `wallpaper::load`, which falls back to solid ink on any decode
 //!     failure — this loader does not check the path exists.
 //!   - `session-command` — `niri-session`. Whitespace-split by
-//!     `modules::session` (Stage 7); this loader hands back the raw string.
+//!     `modules::session`; this loader hands back the raw string.
 //!   - `show-sessions` — `false`. Session pills stay hidden until turned on.
 //!   - `show-user-list` — `true`. User tiles show by default.
 //!   - `hide-users` — empty. An array of usernames to exclude, regardless of
 //!     what `modules::users`' uid/shell filter would otherwise include.
-//!   - `failure-delay` — `2` (seconds). The reveal machine's (Stage 5)
-//!     escalating post-failure delay multiplier.
+//!   - `failure-delay` — `2` (seconds). The reveal machine's escalating
+//!     post-failure delay multiplier.
 //!   - `state-dir` — `/var/lib/midgard-greeter`. Where the wallpaper cache
 //!     and `state.toml` live; tmpfiles.d creates it, this crate never does
 //!     (see `contrib/tmpfiles.d/midgard-greeter.conf`).
@@ -108,14 +108,14 @@ const DEFAULT_SESSION_COMMAND: &str = "niri-session";
 const DEFAULT_FAILURE_DELAY_SECS: u64 = 2;
 const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 
-/// The whole of `greeter.toml`, resolved to typed values — loaded once at
-/// boot (`GreeterConfig::load`, called from `main.rs`'s `Greeter::boot`) and
-/// never re-read (Architecture: no live reload).
+/// The whole of `greeter.toml`, resolved to typed values — loaded once at boot
+/// (`GreeterConfig::load`, called from `main.rs`'s `Greeter::boot`) and never
+/// re-read (`docs/ARCHITECTURE.md`, "Decisions", Config row).
 ///
-/// Unlike `LockscreenConfig`, every field here has a concrete *value*
-/// default (PLAN.md's Stage 3 defaults table) rather than `Option::None`
-/// meaning "not configured" — there is always a wallpaper path to try, a
-/// session command to run, a state directory to write to.
+/// Unlike `LockscreenConfig`, every field here has a concrete *value* default
+/// (the module doc comment's "Schema" list) rather than `Option::None` meaning
+/// "not configured" — there is always a wallpaper path to try, a session
+/// command to run, a state directory to write to.
 ///
 /// Rust field names stay snake_case; only the on-disk key spellings are
 /// hyphenated (`session-command` → `session_command`).
@@ -123,10 +123,10 @@ const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 pub struct GreeterConfig {
     /// `wallpaper = "path"` — see the module doc comment's schema section.
     pub wallpaper: PathBuf,
-    /// `session-command = "cmd"` — the default session when `show-sessions`
-    /// is off, or when no `.desktop` file names it explicitly. Consumed
-    /// whitespace-split by `modules::session` (Stage 7); this loader keeps
-    /// it as one string.
+    /// `session-command = "cmd"` — the default session when `show-sessions` is
+    /// off, or when no `.desktop` file names it explicitly. Consumed
+    /// whitespace-split by `modules::session`; this loader keeps it as one
+    /// string.
     pub session_command: String,
     /// `show-sessions = true|false` — whether the session-pill row is
     /// offered at all.
@@ -135,10 +135,10 @@ pub struct GreeterConfig {
     /// (a "Not listed?" entry is always offered regardless).
     pub show_user_list: bool,
     /// `hide-users = ["a", "b"]` — usernames excluded from the tile list on
-    /// top of `modules::users`' own uid/shell filter (Stage 4).
+    /// top of `modules::users`' own uid/shell filter.
     pub hide_users: Vec<String>,
-    /// `failure-delay = N` — seconds, the reveal machine's (Stage 5) base
-    /// post-failure delay before a multiplier is applied.
+    /// `failure-delay = N` — seconds, the reveal machine's base post-failure
+    /// delay before a multiplier is applied.
     pub failure_delay: u64,
     /// `state-dir = "path"` — where the wallpaper cache and `state.toml` are
     /// read/written. Never created by this crate (tmpfiles.d's job).
@@ -277,9 +277,9 @@ fn warn_if_stale_kdl_sibling(toml_path: &Path) -> bool {
 
 /// Where `greeter.toml` lives: `$MIDGARD_GREETER_CONFIG` if set to a non-empty
 /// value, else [`DEFAULT_CONFIG_PATH`]. Unlike the lockscreen's
-/// `config_dir_from` chain, there is no `$HOME`/XDG rung — the greeter's
-/// home is `/` (PLAN.md's verified environment facts), so this crate must
-/// never go looking there.
+/// `config_dir_from` chain, there is no `$HOME`/XDG rung — the greeter's home
+/// is `/` (`docs/ARCHITECTURE.md`, "Environment"), so this crate must never go
+/// looking there.
 ///
 /// Split out from [`GreeterConfig::load`] so the env var can be a plain
 /// argument in tests instead of mutating the process environment, which is
@@ -300,7 +300,7 @@ fn read_str<'a>(table: &'a Table, name: &str) -> Option<&'a str> {
 }
 
 /// `session-command = "cmd"`. Present but empty or all-whitespace warns and
-/// falls back to `None` (the caller's default) — **Stage 10, M-3**
+/// falls back to `None` (the caller's default) — **M-3**
 /// (docs/REVIEW-v0.1.md). `modules::session::default_list` whitespace-splits
 /// this string, so an empty one produces an empty session list, which makes
 /// `modules::reveal::Reveal::hand_off` cancel *every* login with "No session
@@ -373,7 +373,7 @@ fn read_hide_users(table: &Table) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would

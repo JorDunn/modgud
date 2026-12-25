@@ -13,12 +13,27 @@ that).
 The crate, command and package are `modgud`; the package also installs
 `midgard-greeter` as an alias for the command.
 
-The design source of truth is `~/Developer/saola-theme/design/SAOLA-STYLE-GUIDE.md`
-(copied into this repo at `docs/SAOLA-STYLE-GUIDE.md`), §7 "Greeter" especially:
-"Wallpaper | Identical to lock plus a user list and a session list as ivory pills below
-the field." Full context and the decisions behind this crate live in this repo's
-`PLAN.md` — its **Architecture** section is binding and every stage subagent must read
-it before making changes; this file is the second required read.
+The design source of truth is `docs/SAOLA-STYLE-GUIDE.md`, the copy of saola-theme's
+style guide kept in this repo, and its §7 "Greeter" row especially.
+
+**Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before making changes.** It holds the
+design decisions, the module map, the backend contract, the reveal state machine and the
+security invariants. The sections it marks binding are binding. The old build plan,
+`PLAN.md`, is retired and ignored by git: do not work from a leftover copy.
+
+## Workflow
+
+Work is planned as GitHub issues on the project board, one task per issue.
+[docs/DISPATCH.md](docs/DISPATCH.md) names the board, the branches, the gate and what
+needs Jordan.
+
+- Cut a branch `task/<issue number>-<slug>` from `dev`, and open a pull request into
+  `dev`. Never target `main` with a task.
+- Run the gate in `docs/DISPATCH.md` before every push.
+- A task pull request is squash merged, so its title is the commit on `dev` and must be a
+  Conventional Commit.
+- Record assumptions and anything the next task needs in the pull request. There are no
+  handoff files.
 
 ## Commands
 
@@ -29,84 +44,30 @@ cargo clippy --all-targets -- -D warnings   # CI gate — keep it green
 cargo fmt --check                           # CI gate
 ```
 
+The full gate, with the `unwrap`/`expect` lints, is in `docs/DISPATCH.md`.
+
 There is no windowed `cargo run` worth reaching for directly: see the nested-niri
 testing rule below for how live UI testing actually works (a throwaway niri instance
 plus the in-repo fake greetd server, `src/bin/fake-greetd.rs`).
 
 ## Architecture
 
-**2026-09-06 amendment (decided with Jordan):** config and state files migrated KDL →
-TOML (`greeter.toml`, `state.toml`), hyphenated keys, matching saola-capture and
-saola-files. PLAN.md's Stage 1/3 text predates this. `contrib/niri-greeter.kdl` is
-niri's own config and stays KDL.
+Single binary crate: an app, not a library, and no workspace. The module map and the
+contracts are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Read its "Reveal state
+machine" and "Security invariants" sections before touching `src/modules/reveal.rs`,
+`src/greetd.rs` or `src/backend.rs`.
 
-Single binary crate (an app, not a library — no workspace), mirroring saola-lockscreen's
-and saola-panel's layout:
+Config and state files are TOML with hyphenated keys, matching saola-capture and
+saola-files. `contrib/niri-greeter.kdl` is niri's own config and stays KDL.
 
-```
-src/
-├── main.rs                 # iced app: State/Message, subscription batch,
-│                            # Effect→Task translation, exit
-├── config.rs                # /etc/xdg/midgard/greeter.toml ($MIDGARD_GREETER_CONFIG) —
-│                            # lockscreen config.rs port
-├── backend.rs                # trait Backend + Step + Password (zeroize) + FakeBackend (cfg(test))
-├── greetd.rs                 # GreetdBackend: tokio UnixStream at $GREETD_SOCK, one
-│                            # request in flight
-├── wallpaper.rs               # lockscreen wallpaper.rs port; cache under state dir
-├── state_file.rs              # /var/lib/midgard-greeter/state.toml
-└── modules/
-    ├── clock.rs               # port; lock_clock + lock_date tokens
-    ├── battery.rs              # panel port; glyph + percent; theme icons
-    ├── power.rs                # login1 PowerOff/Reboot/Suspend via zbus; confirm-within-3s
-    ├── users.rs                # AccountsService → passwd fallback; filter; avatars
-    ├── session.rs              # session_command default; wayland-sessions when show_sessions
-    ├── keyboard.rs             # caps-lock heuristic + niri-ipc layout name
-    ├── focus.rs                # FocusTarget enum, Tab/arrow traversal
-    └── reveal.rs               # THE state machine
-```
+The security rules in short:
 
-`src/bin/fake-greetd.rs` is a scripted greetd server for dev/tests, over a unix socket.
-See `PLAN.md`'s module map for the full picture including `contrib/`.
-
-### Backend trait and Step (binding — see PLAN.md's "Backend trait and Step" section)
-
-```rust
-pub enum Step {
-    Prompt { secret: bool, text: String },   // auth_message visible|secret
-    Info(String),                            // auth_message info  (UI acks with Respond(None))
-    Error(String),                           // auth_message error (UI acks with Respond(None))
-    Success,                                 // session ready → start_session
-    Failed(String),                          // error_type: auth_error — greetd session is GONE
-    Unavailable(String),                     // error_type: error, transport/codec error, no socket
-}
-
-pub trait Backend: Send + Sync + 'static {
-    fn create_session(&self, username: String) -> StepFuture;
-    fn respond(&self, response: Option<Password>) -> StepFuture; // zeroized after write
-    fn cancel_session(&self) -> StepFuture;
-    fn start_session(&self, cmd: Vec<String>, env: Vec<String>) -> StepFuture;
-}
-```
-
-`GreetdBackend` holds one `tokio::sync::Mutex<UnixStream>`; each method writes one
-`Request`, reads one `Response`, maps it. Info/Error reach the UI, and the reveal
-machine immediately returns `Effect::Respond(None)`.
-
-### Reveal state machine (the security core — binding, see PLAN.md's full diagram)
-
-```
-Idle ──any key/click──▶ Selecting ──Enter/click tile──▶ Creating ──Step::Prompt──▶ Prompting
-Prompting ──Enter──▶ Authenticating ──Step::Success──▶ Starting ──Step::Success──▶ Exiting (exit 0)
-```
-
-- Password buffer (`Password`, a `zeroize::Zeroizing<String>` with a hand-written,
+- The password buffer (`Password`, a `zeroize::Zeroizing<String>` with a hand-written,
   redacting `Debug`) is zeroized on every exit path.
 - `greetd.rs` logs request *variant names* only; prompt text may be logged, responses
   never.
 - `iced::exit()` is constructed in exactly one arm — `Starting` after `Step::Success` —
-  reachable from nowhere else. See "The exit-code invariant" below.
-- Failure delay, cancel races, and the state file's single write site are all specified
-  in `PLAN.md`; read it before touching `modules/reveal.rs`.
+  reachable from nowhere else.
 
 ## The exit-code invariant (binding, security-critical)
 
@@ -120,15 +81,15 @@ it is not; downstream tooling (systemd, greetd itself) must be able to trust exi
 "a session actually started."
 
 **That claim is about the state machine; `main.rs`'s `HANDED_OFF` flag is what makes it
-true of the process too (Stage 10, `docs/REVIEW-v0.1.md` H-1).** `iced` 0.14 discards
+true of the process too (`docs/REVIEW-v0.1.md` H-1).** `iced` 0.14 discards
 winit's own `EventLoopError` on a Wayland-level failure (niri itself crashing, the
 Wayland connection breaking), so `.run()` alone can return `Ok(())` with no
 `Effect::Exit` ever having fired. `HANDED_OFF` is a `static AtomicBool`, stored **only**
 in `Effect::Exit`'s arm — immediately before the crate's one `iced::exit()` call — and
 read **only** by `main`'s `exit_code` function, which is the sole place that decides the
-process's real exit code: `(Ok(()), true)` is 0, everything else is not. `grep -c
-'HANDED_OFF.store' src/` must stay 1, the same one-producer property `iced::exit` itself
-has.
+process's real exit code: `(Ok(()), true)` is 0, everything else is not. CI's
+`exit-guard` job checks that there is still exactly one `HANDED_OFF.store` in `src/`, the
+same one-producer property `iced::exit` itself has.
 
 **No `dev-*` cargo feature exists in this crate, and none should be added casually.**
 The lockscreen's `dev-unlock` feature has no equivalent here: nested-niri dev testing
@@ -142,7 +103,7 @@ compile rather than shipping a bypass.
 
 ## The sudo rule (binding)
 
-**No stage or agent working in this repo ever runs `sudo`, or any command that needs
+**No agent working in this repo ever runs `sudo`, or any command that needs
 root.** System-level files (greetd's config, the niri config it launches, polkit rules,
 tmpfiles.d) are written under `contrib/` in this repo and never installed directly. When
 such a file is ready, print the exact `install`/`cp` command for Jordan to run and
@@ -160,7 +121,8 @@ This crate's whole job is running as the compositor a real login goes through.
 **Live UI testing happens only inside a nested niri instance** — `niri -c
 ./contrib/niri-greeter.kdl` (never `--session`, never pointed at the real greetd socket)
 with `GREETD_SOCK` pointed at the in-repo `fake-greetd` server. The real greetd is
-touched only by Jordan, and only after Stage 9's security review.
+touched only by Jordan; the security review that had to come first is done
+(`docs/REVIEW-v0.1.md`).
 
 ## Other binding rules
 
@@ -171,16 +133,18 @@ touched only by Jordan, and only after Stage 9's security review.
   crate in this tree spins up a second `Runtime`. Tests use `#[tokio::test]`.
 - Zero hardcoded colors or sizes. Every value comes from `saola_theme::tokens` and
   every widget style from `saola_theme::style` helpers, pinned at
-  `saola-theme-v0.13.0`. If a needed style doesn't exist, add it to saola-theme (its
+  `saola-theme-v0.15.0`. If a needed style doesn't exist, add it to saola-theme (its
   own `CLAUDE.md` governs that repo) — don't restyle locally.
 - Jordan is newer to Rust: comment the non-obvious (async ownership, the greetd
   conversation's framing, the reveal machine's effect plumbing) as teaching notes;
   prefer explicit code over clever abstraction.
-- **Conventional Commits, one per stage.** Handoff files at
-  `.claude/handoffs/handoff_stage_N.md`.
+- **Conventional Commits**, one logical change per commit.
 
 ## Releases
 
 `release-plz.toml` + `CHANGELOG.md` follow the lockscreen's and panel's setup (Keep a
 Changelog, per-crate GitHub release + `{package}-v{version}` tags, prerelease gate on a
-`-dev` version suffix). Not wired to CI until a later stage.
+`-dev` version suffix). `.github/workflows/release-plz.yml` runs release-plz on every push
+to `main`, and does nothing while the version ends in `-dev`. Jordan decides when that
+suffix comes off. Never bump the version or edit `CHANGELOG.md` by hand. The release
+notes in `docs/DISPATCH.md` have the rest.

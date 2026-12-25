@@ -6,7 +6,8 @@ screen. Its command and package name is `modgud`; `midgard-greeter` is
 an alias for the command.
 
 The login screen looks like the Midgard lock screen. The login screen shows
-a wallpaper, a clock, and a date. Below those three, the login screen
+a wallpaper, a clock, and a date. Unlike the lock screen, it shows no
+temperature, as the style guide asks. Below those three, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
 Every color and size comes from saola-theme, at
 https://github.com/JorDunn/libmidgard. Modgud sets no color or
@@ -274,12 +275,6 @@ above.
 
 ## Known differences from the style guide
 
-Modgud shows no temperature reading. The style guide's greeter
-screen calls for a temperature line under the clock. The lock screen
-shows this line; Modgud does not. Reading outdoor temperature
-needs a live network call. The login screen is not the place to add
-that dependency.
-
 Modgud has no screen-reader support yet. Modgud supports a
 full keyboard-only path, with a visible focus ring on every control.
 Modgud does not yet speak to a screen reader. Adding
@@ -303,6 +298,9 @@ The file `docs/SAOLA-STYLE-GUIDE.md` is the Midgard design system's own
 style guide. This file is the source for every color, size, and layout
 rule Modgud follows. Section 7 of that file, named "Greeter",
 covers this screen.
+
+The file `docs/ARCHITECTURE.md` describes how Modgud is built, and the
+rules a change must keep.
 
 ## Credits
 

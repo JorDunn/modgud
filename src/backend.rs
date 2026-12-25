@@ -1,11 +1,10 @@
 //! The `Backend` trait, `Step`, and `Password` — the greetd conversation
 //! surface the reveal state machine (`modules::reveal`) drives.
 //!
-//! PLAN.md's "Backend trait and Step (binding)" section is the source of
-//! truth for every shape in this file. The real implementation is
-//! [`crate::greetd::GreetdBackend`]; [`FakeBackend`] (test-only) replays a
-//! scripted `VecDeque<Step>` so the state machine can be unit-tested without
-//! a socket.
+//! `docs/ARCHITECTURE.md`, "Backend contract" (binding), describes every shape
+//! in this file. The real implementation is [`crate::greetd::GreetdBackend`];
+//! [`FakeBackend`] (test-only) replays a scripted `VecDeque<Step>` so the
+//! state machine can be unit-tested without a socket.
 //!
 //! # Why a boxed future instead of `async fn` in the trait
 //!
@@ -64,11 +63,10 @@ impl Password {
     }
 
     /// What the answer field renders. A second accessor rather than a wider
-    /// [`Self::expose`] (Stage 2's handoff asked for exactly this, using
-    /// saola-lockscreen's name): the two call sites have different
-    /// justifications — one writes the bytes to greetd's socket, the other
-    /// hands them to a `text_input` that draws them masked — and keeping
-    /// them separate keeps `grep` honest about which is which.
+    /// [`Self::expose`] (the name is saola-lockscreen's): the two call sites
+    /// have different justifications — one writes the bytes to greetd's
+    /// socket, the other hands them to a `text_input` that draws them masked —
+    /// and keeping them separate keeps `grep` honest about which is which.
     pub(crate) fn displayable(&self) -> &str {
         &self.0
     }
@@ -106,9 +104,10 @@ impl PartialEq for Password {
 
 /// One reply from greetd, already mapped out of the wire protocol.
 ///
-/// Binding shape (PLAN.md). Contains no secrets: every string here comes
-/// from greetd, never from the user's keystrokes, so deriving `Debug` is
-/// safe and the state machine's messages can be logged.
+/// Binding shape (`docs/ARCHITECTURE.md`, "Backend contract"). Contains no
+/// secrets: every string here comes from greetd, never from the user's
+/// keystrokes, so deriving `Debug` is safe and the state machine's messages
+/// can be logged.
 ///
 /// `modules::reveal`'s state machine is the only consumer: every variant is
 /// matched in `Reveal::update`, and `main.rs` routes each reply back to it
@@ -128,13 +127,15 @@ pub enum Step {
     /// the session is ready to `start_session`; after `start_session` it
     /// means greetd will launch the session once this process exits.
     Success,
-    /// `error_type: auth_error` — authentication failed. **greetd has
-    /// destroyed the session**: the next call must be `create_session`, not
-    /// `respond`.
+    /// `error_type: auth_error` — authentication failed. The session cannot
+    /// continue, so `respond` is no longer valid, but **greetd still holds
+    /// it**: it refuses a new `create_session` until it gets a
+    /// `cancel_session`. The reveal machine does not send that cancel yet
+    /// (issue #15).
     Failed(String),
     /// `error_type: error`, a transport or codec failure, or no socket at
-    /// all. The session, if there was one, is gone and the greeter cannot
-    /// assume the socket still works.
+    /// all. The session cannot continue, though greetd may still hold it,
+    /// and the greeter cannot assume the socket still works.
     Unavailable(String),
 }
 

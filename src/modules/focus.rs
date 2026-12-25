@@ -1,11 +1,8 @@
 //! Keyboard focus: what can be focused on the greeter, and in what order.
 //!
-//! PLAN.md's Stage 5 bullet 1 asks for `FocusTarget { Tile(usize),
-//! NotListed, Field, Session(usize), Power(PowerAction) }` "with Tab /
-//! Shift-Tab / arrow traversal as pure functions, unit-tested". Everything
-//! in this file is exactly that: no iced types, no state machine, no
-//! rendering — a description of what is on screen ([`Layout`]) and pure
-//! functions over it.
+//! Tab, Shift-Tab and arrow traversal over [`FocusTarget`], as unit-tested
+//! pure functions: no iced types, no state machine, no rendering — a
+//! description of what is on screen ([`Layout`]) and pure functions over it.
 //!
 //! # Why the traversal is ours and not iced's
 //!
@@ -28,8 +25,8 @@
 //! ```text
 //! row 0   [ tile 0 ] [ tile 1 ] … [ Not listed? ]
 //! row 1   [ the username / password field       ]
-//! row 2   [ session pill 0 ] [ session pill 1 ] …   (Stage 7)
-//! row 3   [ power ] [ reboot ] [ suspend ]          (Stage 6)
+//! row 2   [ session pill 0 ] [ session pill 1 ] …
+//! row 3   [ power ] [ reboot ] [ suspend ]
 //! ```
 //!
 //! Tab walks that whole list in order and wraps; Left/Right wrap inside one
@@ -43,10 +40,8 @@
 //! rather than jumping to the power buttons.
 
 // The three logind actions §7's power cluster offers. **Owned by
-// `modules::power`** (Stage 6): Stage 5 defined this type here because
-// `FocusTarget::Power` needed it before `modules::power` existed; Stage 6
-// moved the definition and left this import — nothing in this file depends
-// on where the type lives.
+// `modules::power`**; `FocusTarget::Power` only names it — nothing in this
+// file depends on where the type lives.
 use crate::modules::power::PowerAction;
 
 /// One thing the keyboard can be on.
@@ -65,10 +60,9 @@ pub enum FocusTarget {
     /// otherwise the greetd prompt's answer field. Only ever one of the two
     /// exists at a time, so they share a target.
     Field,
-    /// Session pill `n` (Stage 7 renders these; traversal already handles
-    /// them).
+    /// Session pill `n`.
     Session(usize),
-    /// A power button (Stage 6 renders these).
+    /// A power button.
     Power(PowerAction),
 }
 
@@ -84,9 +78,9 @@ pub struct Layout {
     pub not_listed: bool,
     /// Whether a text field is drawn.
     pub field: bool,
-    /// How many session pills are drawn (Stage 7).
+    /// How many session pills are drawn.
     pub sessions: usize,
-    /// The power buttons, in the order they are drawn (Stage 6).
+    /// The power buttons, in the order they are drawn.
     pub power: Vec<PowerAction>,
 }
 
@@ -221,7 +215,7 @@ pub fn advance(layout: &Layout, current: FocusTarget, movement: Move) -> Option<
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would

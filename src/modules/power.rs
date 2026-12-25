@@ -1,6 +1,6 @@
-//! The top-right power cluster: shutdown/reboot/suspend over logind D-Bus,
-//! and the two-step confirm that guards them (PLAN.md's Stage 6, Architecture
-//! module map: "login1 PowerOff/Reboot/Suspend via zbus; confirm-within-3s").
+//! The top-right power cluster: shutdown/reboot/suspend over logind D-Bus, and
+//! the two-step confirm that guards them (`docs/ARCHITECTURE.md`, "Decisions",
+//! Power row).
 //!
 //! # Where the three actions actually run
 //!
@@ -13,16 +13,16 @@
 //! and drops it — a subscription would be the wrong shape for something that
 //! happens at most a few times per boot.
 //!
-//! **`interactive = false` on every call** (PLAN.md, binding): the greeter
-//! has no desktop session of its own for logind to pop a polkit
-//! authentication dialog into, so an interactive request would just hang.
-//! Authorization instead comes from `contrib/polkit/50-midgard-greeter.rules`
-//! (also this stage), which grants the `greeter` user these three actions
-//! outright. **That rule is never installed by this crate** (`CLAUDE.md`'s
-//! sudo rule) and is therefore unverified by anything in this repository —
-//! nested-niri testing runs as Jordan, not `greeter`, so a call that
-//! succeeds there proves nothing about polkit's real-greeter behavior. See
-//! this stage's handoff for the exact smoke-test procedure.
+//! **`interactive = false` on every call** (binding): the greeter has no
+//! desktop session of its own for logind to pop a polkit authentication dialog
+//! into, so an interactive request would just hang. Authorization instead
+//! comes from `contrib/polkit/50-midgard-greeter.rules`, which grants the
+//! `greeter` user these three actions outright. **That rule is never installed
+//! by this crate** (`CLAUDE.md`'s sudo rule) and is therefore unverified by
+//! anything in this repository — nested-niri testing runs as Jordan, not
+//! `greeter`, so a call that succeeds there proves nothing about polkit's
+//! real-greeter behavior. The real login test covers it
+//! (<https://github.com/JorDunn/modgud/issues/7>).
 //!
 //! # The two-step confirm
 //!
@@ -38,14 +38,13 @@
 //! # The icons and the item recipe come from `saola-theme`
 //!
 //! `saola_theme::icon::Icon::{Power, RotateCw, Moon}` ship as of
-//! `saola-theme-v0.14.0` (requested upstream 2026-09-03, PLAN.md's Stage 6
-//! bullet 1). Before that tag this module carried three interim Lucide
-//! assets and a local copy of the bare-icon item recipe; both are gone now.
-//! [`cluster_item`] is a thin wrapper over
-//! `saola_theme::widget::bare_icon_item` (style guide's "bare-icon menu":
-//! ivory at 55% at rest, full terracotta hovered/selected, one reserved
-//! caption slot per item) that only maps a [`PowerAction`] to its glyph and
-//! documents what "emphasized" means for this cluster.
+//! `saola-theme-v0.14.0` (requested upstream 2026-09-03). Before that tag this
+//! module carried three interim Lucide assets and a local copy of the
+//! bare-icon item recipe; both are gone now. [`cluster_item`] is a thin
+//! wrapper over `saola_theme::widget::bare_icon_item` (style guide's
+//! "bare-icon menu": ivory at 55% at rest, full terracotta hovered/selected,
+//! one reserved caption slot per item) that only maps a [`PowerAction`] to its
+//! glyph and documents what "emphasized" means for this cluster.
 //!
 
 use std::time::{Duration, Instant};
@@ -62,9 +61,8 @@ use zbus::Connection;
 
 /// The three logind actions §7's power cluster offers.
 ///
-/// **Moved here from `modules::focus`** (Stage 5's handoff): that module
-/// needed the type for `FocusTarget::Power` before this one existed, but
-/// owns none of its behaviour. `focus.rs` now imports it from here.
+/// Owned here, not in `modules::focus`: that module names the type in
+/// `FocusTarget::Power`, but owns none of its behaviour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerAction {
     PowerOff,
@@ -72,8 +70,7 @@ pub enum PowerAction {
     Suspend,
 }
 
-/// Every action, in the order the cluster draws them (PLAN.md: "shutdown/
-/// reboot/suspend").
+/// Every action, in the order the cluster draws them.
 pub const ALL: [PowerAction; 3] = [
     PowerAction::PowerOff,
     PowerAction::Reboot,
@@ -91,8 +88,8 @@ impl PowerAction {
         }
     }
 
-    /// PLAN.md's own wording: "shows 'Click again to shut down' (etc.)" —
-    /// the caption once [`Confirm::arm`] has fired for this action.
+    /// "Click again to shut down" (etc.) — the caption once [`Confirm::arm`]
+    /// has fired for this action.
     pub fn confirm_copy(self) -> &'static str {
         match self {
             PowerAction::PowerOff => "Click again to shut down",
@@ -128,18 +125,17 @@ impl PowerAction {
 // ---------------------------------------------------------------------------
 
 /// How long a first click/Enter stays armed before it must be repeated
-/// (PLAN.md: "executes on a second click or Enter within 3 s").
+/// (`docs/ARCHITECTURE.md`, "Decisions", Power row).
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
 /// The shortest gap between arming and confirming that counts as two
-/// deliberate acts (**Stage 10, M-1**: docs/REVIEW-v0.1.md). One Enter
-/// keypress reaches `modules::reveal::Reveal::update` **twice** while a
-/// text field still holds iced's own focus — once from `main.rs`'s global
-/// key listener, once from the field's own `on_submit` (see
-/// `modules::reveal::event_to_message`'s doc comment) — microseconds
-/// apart. A human's second, deliberate press is tens of milliseconds later
-/// at the very least, so this gap absorbs the double-delivery without
-/// touching the two-click UX §7 asks for.
+/// deliberate acts (**M-1**: docs/REVIEW-v0.1.md). One Enter keypress reaches
+/// `modules::reveal::Reveal::update` **twice** while a text field still holds
+/// iced's own focus — once from `main.rs`'s global key listener, once from the
+/// field's own `on_submit` (see `modules::reveal::event_to_message`'s doc
+/// comment) — microseconds apart. A human's second, deliberate press is tens
+/// of milliseconds later at the very least, so this gap absorbs the
+/// double-delivery without touching the two-click UX §7 asks for.
 pub const MIN_CONFIRM_GAP: Duration = Duration::from_millis(250);
 
 /// One action, armed and waiting for a repeat. Held by `modules::reveal::
@@ -164,10 +160,10 @@ impl Confirm {
         now.duration_since(self.armed_at) >= CONFIRM_WINDOW
     }
 
-    /// Whether at least [`MIN_CONFIRM_GAP`] has passed since [`Self::arm`]
-    /// — **Stage 10, M-1**. `modules::reveal::activate_power` requires this
-    /// before honouring a second activation, so iced's own double-delivery
-    /// of one Enter keypress cannot both arm and confirm a power action.
+    /// Whether at least [`MIN_CONFIRM_GAP`] has passed since [`Self::arm`] —
+    /// **M-1**. `modules::reveal::activate_power` requires this before
+    /// honouring a second activation, so iced's own double-delivery of one
+    /// Enter keypress cannot both arm and confirm a power action.
     pub fn is_ripe(&self, now: Instant) -> bool {
         now.duration_since(self.armed_at) >= MIN_CONFIRM_GAP
     }
@@ -261,7 +257,7 @@ mod tests {
         Instant::now()
     }
 
-    // ---- Confirm expiry (a table, per this stage's task list) --------
+    // ---- Confirm expiry (a table) -------------------------------------
 
     #[test]
     fn a_fresh_confirm_is_not_expired() {

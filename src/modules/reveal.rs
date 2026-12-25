@@ -1,6 +1,6 @@
 //! The reveal flow and the greetd conversation it drives. **This is the
-//! security core** (PLAN.md's Architecture, "Reveal state machine
-//! (binding)").
+//! security core** (`docs/ARCHITECTURE.md`, "Reveal state machine" and
+//! "Security invariants", both binding).
 //!
 //! ```text
 //! Idle ──any key/click──▶ Selecting ──Enter/click tile──▶ Creating
@@ -10,7 +10,7 @@
 //! Authenticating ──Step::Failed──▶ Delaying ──delay elapsed──▶ Creating
 //! {Creating,Authenticating} ──Step::Success──▶ Starting ──Step::Success──▶ Exiting
 //! {Creating,Prompting,Authenticating,Delaying} ──Escape/30 s idle──▶ Cancelling
-//! Cancelling ──any Step──▶ Idle
+//! Cancelling ──last reply owed, or 5 s──▶ Idle
 //! ```
 //!
 //! # The exit-code invariant, and how this module makes it checkable
@@ -23,7 +23,7 @@
 //! returns a plain [`Effect`], and `main.rs` translates exactly one of its
 //! variants — [`Effect::Exit`] — into `iced::exit()`.
 //!
-//! Three things follow, and Stage 9's audit needs all three:
+//! Three things follow, and a security review needs all three:
 //!
 //! 1. `grep -n 'Effect::Exit' src/` enumerates the crate's whole exit
 //!    surface: the enum declaration, the one arm that produces it, and the
@@ -54,16 +54,15 @@
 //! with a fresh empty one, which drops — and therefore zeroes — the old
 //! contents.
 //!
-//! # Where this module refines the binding diagram, and why
+//! # Three choices in the diagram, and why
 //!
-//! Three deliberate refinements, all recorded in this stage's handoff:
+//! `docs/ARCHITECTURE.md`'s diagram records all three:
 //!
 //! 1. **`Step::Info`/`Step::Error` in `Authenticating` stay in
-//!    `Authenticating`** rather than returning to `Prompting`. The diagram's
-//!    intent — show the message, auto-ack with `Respond(None)` — is
-//!    preserved; what changes is that the field stays disabled while that
-//!    ack is in flight. Returning to `Prompting` would let the user submit a
-//!    second response against a conversation that already has one
+//!    `Authenticating`** rather than returning to `Prompting`. The message is
+//!    shown and acked with `Respond(None)`, and the field stays disabled while
+//!    that ack is in flight. Returning to `Prompting` would let the user
+//!    submit a second response against a conversation that already has one
 //!    outstanding, which on a login surface is the wrong risk to take for a
 //!    cosmetic gain.
 //! 2. **`Creating` also handles `Info`/`Error`/`Success`.** greetd answers
@@ -71,41 +70,39 @@
 //!    with `success` when no authentication is needed at all), so a
 //!    `Creating` state that only understood `Prompt` would strand those
 //!    conversations.
-//! 3. **A failed `start_session` returns to `Selecting`, not
-//!    `Prompting`.** The diagram's own parenthetical says "session must be
-//!    re-created", and `Selecting` is the only state that leads to a fresh
-//!    `create_session`; a `Prompting` field would answer a session that no
-//!    longer exists.
+//! 3. **A failed `start_session` returns to `Selecting`, not `Prompting`.**
+//!    The session must be re-created, and `Selecting` is the only state that
+//!    leads to a fresh `create_session`; a `Prompting` field would answer a
+//!    session that no longer exists.
 //!
-//! # The power cluster ignores this machine's own state (Stage 6)
+//! # The power cluster ignores this machine's own state
 //!
-//! §7's power cluster is drawn by [`Reveal::power_view`] *unconditionally*
-//! — `main.rs` calls it regardless of [`Reveal::is_awake`], the same as
+//! §7's power cluster is drawn by [`Reveal::power_view`] *unconditionally* —
+//! `main.rs` calls it regardless of [`Reveal::is_awake`], the same as
 //! `modules::battery`'s readout, because shutting a machine down cannot
 //! require waking the login prompt first. [`Message::PowerFocused`] and
 //! [`Message::PowerChosen`] follow that: [`Reveal::update`] handles both as
-//! two guarded arms placed *before* the per-state blocks below, reachable
-//! from every [`State`] except `Exiting` — the one state where a new power
-//! action starting mid-handoff would be a genuine hazard, not just an
-//! unusual click. This is the one deliberate exception to "no catch-all
-//! across states" (Stage 5's handoff): the cross-product tests
+//! two guarded arms placed *before* the per-state blocks below, reachable from
+//! every [`State`] except `Exiting` — the one state where a new power action
+//! starting mid-handoff would be a genuine hazard, not just an unusual click.
+//! This is the one deliberate exception to "no catch-all across states": the
+//! cross-product tests
 //! ([`tests::exit_is_produced_by_exactly_one_state_and_message`],
 //! [`tests::no_state_and_message_pair_panics`]) still walk every (state,
 //! message) pair for these variants via [`tests::every_message`], so the
-//! coverage the "no catch-all" rule exists to protect is intact — what
-//! changed is that nine near-identical per-state arms collapsed into one.
+//! coverage the "no catch-all" rule exists to protect is intact — what changed
+//! is that nine near-identical per-state arms collapsed into one.
 //!
-//! Keyboard reach is narrower and unchanged from Stage 5's own choice:
-//! [`FocusTarget::Power`] only enters [`Reveal::layout`]'s Tab ring the way
-//! tiles do, and [`Reveal::move_focus`]/[`Reveal::activate_focus`] are only
-//! called while `Selecting` — so Tab-and-Enter reaches a power button only
-//! there, while a mouse click reaches [`Reveal::activate_power`] from
-//! anywhere. Both paths end up in the same method, so behaviour agrees
-//! regardless of how a button was reached; only *whether keyboard-only
-//! navigation can find it yet* differs. See this stage's handoff for the
-//! full argument and the scope this leaves for a later stage.
+//! Keyboard reach is narrower, by choice: [`FocusTarget::Power`] only enters
+//! [`Reveal::layout`]'s Tab ring the way tiles do, and
+//! [`Reveal::move_focus`]/[`Reveal::activate_focus`] are only called while
+//! `Selecting` — so Tab-and-Enter reaches a power button only there, while a
+//! mouse click reaches [`Reveal::activate_power`] from anywhere. Both paths
+//! end up in the same method, so behaviour agrees regardless of how a button
+//! was reached; only *whether keyboard-only navigation can find it yet*
+//! differs.
 //!
-//! # Session selection and the Starting handoff (Stage 7)
+//! # Session selection and the Starting handoff
 //!
 //! [`Reveal`] now owns a third roster-shaped thing alongside [`Self::users`]
 //! and the power cluster: [`Self::sessions`] (`modules::session::List`),
@@ -119,10 +116,10 @@
 //!
 //! [`Self::hand_off`] reads [`Self::selected_session`] to build
 //! [`Effect::Start`]'s `cmd` and `env` (`XDG_SESSION_TYPE=wayland`,
-//! `XDG_CURRENT_DESKTOP=<desktop_names or niri>` — PLAN.md's Stage 7 bullet
-//! 2), and deliberately leaves [`Self::message`] untouched: the `Starting`
-//! surface is [`Self::starting_view`]'s dedicated 44 px `screen_title`
-//! text, not the shared message line every other state uses.
+//! `XDG_CURRENT_DESKTOP=<desktop_names or niri>` — see `modules::session`),
+//! and deliberately leaves [`Self::message`] untouched: the `Starting` surface
+//! is [`Self::starting_view`]'s dedicated 44 px `screen_title` text, not the
+//! shared message line every other state uses.
 //!
 //! # What this module deliberately does not do
 //!
@@ -132,9 +129,9 @@
 //!   with no text at all).
 //! - **It never cancels an in-flight `respond` future.** Escape moves the
 //!   machine to `Cancelling` and `main.rs` sends `cancel_session`; the
-//!   original response is left to finish and its `Step` is dropped here.
-//!   Stage 2's handoff explains why: a dropped `respond` future frees its
-//!   `String` copy of the password unzeroed.
+//!   original response is left to finish and its `Step` is dropped here. The
+//!   reason is in `greetd.rs`: a dropped `respond` future frees its `String`
+//!   copy of the password unzeroed.
 
 use std::time::{Duration, Instant};
 
@@ -152,9 +149,8 @@ use crate::modules::session;
 use crate::modules::users::{Roster, User};
 use crate::state_file::State as SavedState;
 
-/// How long the revealed surface stays up with no input before folding back
-/// to the at-rest clock (Architecture: "Escape and 30 s idle return to
-/// rest").
+/// How long the revealed surface stays up with no input before folding back to
+/// the at-rest clock (`docs/ARCHITECTURE.md`, "Decisions", Reveal row).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How often the idle check and the failure countdown tick. One second is
@@ -162,19 +158,17 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// "Try again in N s." copy.
 const TICK: Duration = Duration::from_secs(1);
 
-/// How long the field keeps its rejected (accent-light ring) styling after
-/// a failure — PLAN.md's Stage 5 bullet 3, "rejected style for 1.2 s after
-/// `Failed`".
+/// How long the field keeps its rejected (accent-light ring) styling after a
+/// failure.
 const REJECTED_FOR: Duration = Duration::from_millis(1_200);
 
-/// The failure-delay multiplier's ceiling: `failure_delay × min(failures,
-/// 5)` (Architecture's "capped at 5").
+/// The failure-delay multiplier's ceiling: `failure_delay × min(failures, 5)`
+/// (`docs/ARCHITECTURE.md`, "Reveal state machine", Failure delay).
 const MAX_FAILURE_MULTIPLIER: u32 = 5;
 
-/// How recently the previous session must have started for the greeter to
-/// read its own presence as "that session died" (Architecture's handoff
-/// row: "If the previous start was < 60 s ago show 'Session ended
-/// unexpectedly'").
+/// How recently the previous session must have started for the greeter to read
+/// its own presence as "that session died" (`docs/ARCHITECTURE.md`,
+/// "Decisions", Handoff row).
 const SESSION_FAILED_WINDOW_SECS: u64 = 60;
 
 /// The banner copy for that case.
@@ -192,19 +186,18 @@ const STARTING_COPY: &str = "Starting niri…";
 /// is worse than a sentence.
 const NO_SESSION_COMMAND: &str = "No session command is configured.";
 
-/// **Stage 10, M-4** (docs/REVIEW-v0.1.md): how long `Cancelling` waits for
+/// **M-4** (docs/REVIEW-v0.1.md): how long `Cancelling` waits for
 /// `cancel_session`'s reply before giving up on its own. Short, because
-/// nothing about a cancel legitimately takes long — the password is
-/// already zeroized (`cancel`'s own job) the moment this state is entered,
-/// and H-2's `in_flight` counter makes a reply that shows up after all
-/// safe to drop.
+/// nothing about a cancel legitimately takes long — the password is already
+/// zeroized (`cancel`'s own job) the moment this state is entered, and H-2's
+/// `in_flight` counter makes a reply that shows up after all safe to drop.
 const CANCELLING_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// **Stage 10, M-4**: how long `Starting` waits for `start_session`'s reply
-/// before giving up. Generous — well above any plausible PAM round trip —
-/// because firing early would abandon a handoff that was genuinely still
-/// in progress, which [`Reveal::hand_off`]'s "no cancel after
-/// `start_session`" rule means this crate cannot walk back cleanly.
+/// **M-4**: how long `Starting` waits for `start_session`'s reply before
+/// giving up. Generous — well above any plausible PAM round trip — because
+/// firing early would abandon a handoff that was genuinely still in progress,
+/// which [`Reveal::hand_off`]'s "no cancel after `start_session`" rule means
+/// this crate cannot walk back cleanly.
 const STARTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shown when [`STARTING_TIMEOUT`] runs out with no reply.
@@ -273,38 +266,35 @@ pub enum Message {
     /// One reply from greetd, routed back by `main.rs` from whichever
     /// `Backend` call the last effect started.
     Step(Step),
-    /// Tab / Shift-Tab / an arrow key. **Not in PLAN.md's message list**:
-    /// `modules::focus`'s traversal is a Stage 5 deliverable and needs a
-    /// message to reach the machine. See this stage's handoff.
+    /// Tab / Shift-Tab / an arrow key — how `modules::focus`'s traversal
+    /// reaches the machine.
     FocusMoved(focus::Move),
-    /// A power button took the mouse's hover (mirrors [`Message::TileFocused`]).
-    /// **Stage 6.** Reachable from every state but `Exiting` — see this
-    /// module's doc comment, "The power cluster ignores this machine's
-    /// own state". **Stage 10, M-2 (docs/REVIEW-v0.1.md):** this moves only
-    /// [`Reveal::hovered`], the power cluster's own caption-emphasis field
-    /// — never the keyboard focus ring ([`Reveal::focus`]) `Message::
+    /// A power button took the mouse's hover (mirrors
+    /// [`Message::TileFocused`]). Reachable from every state but `Exiting` —
+    /// see this module's doc comment, "The power cluster ignores this
+    /// machine's own state". **M-2 (docs/REVIEW-v0.1.md):** this moves only
+    /// [`Reveal::hovered`], the power cluster's own caption-emphasis field —
+    /// never the keyboard focus ring ([`Reveal::focus`]) `Message::
     /// TileFocused`'s counterpart moves. See [`Message::PowerBlurred`] and
     /// this module's doc comment for why the two had to split apart.
     PowerFocused(PowerAction),
     /// The mouse left a power button that [`Message::PowerFocused`] had
-    /// entered. **Stage 10, M-2.** Clears [`Reveal::hovered`] so the
-    /// caption fades back to plain, the same "look but don't touch the
-    /// ring" contract `PowerFocused` now keeps.
+    /// entered. **M-2.** Clears [`Reveal::hovered`] so the caption fades back
+    /// to plain, the same "look but don't touch the ring" contract
+    /// `PowerFocused` now keeps.
     PowerBlurred,
-    /// A power button was clicked, or Enter landed on one while
-    /// `Selecting`. **Stage 6.** First arms the two-step confirm; a
-    /// second one on the same action within [`power::CONFIRM_WINDOW`]
-    /// executes it.
+    /// A power button was clicked, or Enter landed on one while `Selecting`.
+    /// First arms the two-step confirm; a second one on the same action within
+    /// [`power::CONFIRM_WINDOW`] executes it.
     PowerChosen(PowerAction),
-    /// One [`TICK`] elapsed while a power confirm is armed — the window's
-    /// own countdown, independent of the idle timeout and the failure
-    /// delay. **Stage 6.**
+    /// One [`TICK`] elapsed while a power confirm is armed — the window's own
+    /// countdown, independent of the idle timeout and the failure delay.
     PowerConfirmElapsed,
-    /// `modules::power::execute`'s `Task` resolved. `Err` is what reaches
-    /// the power cluster's own message line ([`Reveal::power_error`]);
-    /// `Ok` needs no acknowledgement — a successful `PowerOff`/`Reboot`
-    /// tears this process down from outside, and a successful `Suspend`
-    /// simply resumes into whatever was on screen. **Stage 6.**
+    /// `modules::power::execute`'s `Task` resolved. `Err` is what reaches the
+    /// power cluster's own message line ([`Reveal::power_error`]); `Ok` needs
+    /// no acknowledgement — a successful `PowerOff`/`Reboot` tears this
+    /// process down from outside, and a successful `Suspend` simply resumes
+    /// into whatever was on screen.
     PowerCompleted(Result<(), String>),
 }
 
@@ -356,18 +346,16 @@ pub enum Effect {
     /// Record the start and hand off: write `username`/`session_name` to
     /// the state file, then `Backend::start_session(cmd, env)`.
     ///
-    /// PLAN.md names these as two effects (`RecordStart(username)` then
-    /// `Start { cmd, env }`). They are one variant here because `update`
-    /// returns exactly one effect per message and greetd's handoff has no
-    /// message between the two halves; `main.rs`'s `Effect::Start` arm
-    /// performs them in PLAN.md's order — the state file first (**Stage
-    /// 7**: `state_file::write`, via `main.rs`'s `record_start` helper), so
-    /// a start that never completes still leaves the timestamp the next
-    /// boot's session-failed banner reads.
+    /// Recording and starting are one variant because `update` returns exactly
+    /// one effect per message and greetd's handoff has no message between the
+    /// two halves; `main.rs`'s `Effect::Start` arm performs them in order —
+    /// the state file first (`state_file::write`, via `main.rs`'s
+    /// `record_start` helper), so a start that never completes still leaves
+    /// the timestamp the next boot's session-failed banner reads.
     Start {
         username: String,
         /// The chosen [`session::Session::name`] — what the state file
-        /// remembers as `last-session` (**Stage 7**).
+        /// remembers as `last-session`.
         session_name: String,
         cmd: Vec<String>,
         env: Vec<String>,
@@ -375,7 +363,7 @@ pub enum Effect {
     /// Run `modules::power::execute(action)` for real. Produced by
     /// [`Reveal::activate_power`]'s second click/Enter within the confirm
     /// window; `main.rs` routes the result back as
-    /// [`Message::PowerCompleted`]. **Stage 6.**
+    /// [`Message::PowerCompleted`].
     Power(PowerAction),
     /// **THE exit edge.** greetd accepted `start_session`; the session
     /// starts as soon as this process exits. Produced in exactly one arm of
@@ -404,7 +392,7 @@ impl std::fmt::Debug for Effect {
     }
 }
 
-/// The states of Architecture's diagram, and nothing else.
+/// The states of `docs/ARCHITECTURE.md`'s diagram, and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// At rest: clock and date only (§7).
@@ -422,8 +410,8 @@ pub enum State {
     /// A failed attempt is being waited out before the session is
     /// re-created.
     Delaying,
-    /// `cancel_session` is in flight. Any `Step` at all drops the machine
-    /// to `Idle`.
+    /// `cancel_session` is in flight. Every `Step` is dropped; the last
+    /// reply owed, or [`CANCELLING_TIMEOUT`], takes the machine to `Idle`.
     Cancelling,
     /// `start_session` is in flight.
     Starting,
@@ -497,46 +485,43 @@ pub struct Reveal {
     timeout: Duration,
     /// Which entry of [`Self::sessions`] `Backend::start_session` uses.
     /// Preselected from the state file's `last-session` at construction
-    /// (mirrors [`Self::last_user`]/[`Self::preselected_index`]); a click
-    /// or Enter on a pill updates it while `Selecting` (**Stage 7**).
+    /// (mirrors [`Self::last_user`]/[`Self::preselected_index`]); a click or
+    /// Enter on a pill updates it while `Selecting`.
     selected_session: usize,
-    /// Which power action is armed for the two-step confirm, and since
-    /// when. `None` means nothing is armed. Independent of `state` — see
-    /// this module's doc comment, "The power cluster ignores this
-    /// machine's own state". **Stage 6.**
+    /// Which power action is armed for the two-step confirm, and since when.
+    /// `None` means nothing is armed. Independent of `state` — see this
+    /// module's doc comment, "The power cluster ignores this machine's own
+    /// state".
     power_confirm: Option<power::Confirm>,
     /// Which power button the mouse is over right now, for
-    /// [`Self::power_view`]'s caption only. **Stage 10, M-2**
-    /// (docs/REVIEW-v0.1.md): split off from [`Self::focus`] because the
-    /// power cluster sits outside the centred stack and the pointer
-    /// crosses it incidentally — a hover that moved the keyboard focus
-    /// ring left Enter arming a shutdown the user never meant to reach.
-    /// `None` means the pointer is over none of the three buttons; the
-    /// ring itself only ever lands on [`FocusTarget::Power`] via
-    /// [`Self::move_focus`] now.
+    /// [`Self::power_view`]'s caption only. **M-2** (docs/REVIEW-v0.1.md):
+    /// split off from [`Self::focus`] because the power cluster sits outside
+    /// the centred stack and the pointer crosses it incidentally — a hover
+    /// that moved the keyboard focus ring left Enter arming a shutdown the
+    /// user never meant to reach. `None` means the pointer is over none of the
+    /// three buttons; the ring itself only ever lands on
+    /// [`FocusTarget::Power`] via [`Self::move_focus`] now.
     hovered: Option<PowerAction>,
-    /// The power cluster's own message line: the D-Bus failure from the
-    /// last attempted action (PLAN.md: "a D-Bus error goes to the message
-    /// line"). Kept **separate** from [`Self::message`] rather than
-    /// literally reusing that field, because [`Self::power_view`] renders
-    /// regardless of [`Self::is_awake`] and [`Self::view`] (which owns
-    /// `message`) does not — see this module's doc comment and Stage 5's
-    /// handoff, which flags the identical trap for the caps-lock
-    /// indicator. **Stage 6.**
+    /// The power cluster's own message line: the D-Bus failure from the last
+    /// attempted action. Kept **separate** from
+    /// [`Self::message`] rather than literally reusing that field, because
+    /// [`Self::power_view`] renders regardless of [`Self::is_awake`] and
+    /// [`Self::view`] (which owns `message`) does not — see this module's doc
+    /// comment. The caps-lock indicator has the identical trap.
     power_error: Option<String>,
-    /// How many greetd round trips are outstanding right now. **Stage 10,
-    /// H-2 (docs/REVIEW-v0.1.md).** greetd has no message ids, so a reply
-    /// belongs to whichever request went out last on the wire — but a
-    /// cancel does not stop the request it is cancelling, it merely starts
-    /// a *second* one alongside it (see `greetd.rs`'s module doc comment).
-    /// `Cancelling` used to fold to `Idle` on the first `Step` it saw,
-    /// which is correct only when exactly one request was outstanding. This
-    /// counter makes "how many replies am I still owed?" explicit: every
-    /// [`Effect`] that starts a round trip (`CreateSession`, `Respond`,
-    /// `Cancel`, `Start`) increments it, every `Message::Step` decrements
-    /// it, and `Cancelling` refuses to leave until it reaches zero — so a
-    /// reply to an *abandoned* request can never be mistaken for an answer
-    /// to whatever the machine has moved on to.
+    /// How many greetd round trips are outstanding right now. **H-2
+    /// (docs/REVIEW-v0.1.md).** greetd has no message ids, so a reply belongs
+    /// to whichever request went out last on the wire — but a cancel does not
+    /// stop the request it is cancelling, it merely starts a *second* one
+    /// alongside it (see `greetd.rs`'s module doc comment). `Cancelling` used
+    /// to fold to `Idle` on the first `Step` it saw, which is correct only
+    /// when exactly one request was outstanding. This counter makes "how many
+    /// replies am I still owed?" explicit: every [`Effect`] that starts a
+    /// round trip (`CreateSession`, `Respond`, `Cancel`, `Start`) increments
+    /// it, every `Message::Step` decrements it, and `Cancelling` refuses to
+    /// leave until it reaches zero — so a reply to an *abandoned* request can
+    /// never be mistaken for an answer to whatever the machine has moved on
+    /// to.
     in_flight: usize,
 }
 
@@ -609,9 +594,9 @@ impl Reveal {
         self.state != State::Idle
     }
 
-    /// The state machine. Every transition in Architecture's diagram lives
-    /// in this one function, and nothing outside it changes `self.state`
-    /// (the test module aside, which sets it directly to build fixtures).
+    /// The state machine. Every transition in the binding diagram lives in
+    /// this one function, and nothing outside it changes `self.state` (the
+    /// test module aside, which sets it directly to build fixtures).
     ///
     /// `now` is injected rather than read — see this module's doc comment.
     pub fn update(&mut self, message: Message, now: Instant) -> Effect {
@@ -625,7 +610,7 @@ impl Reveal {
         }
 
         let effect = match (self.state, message) {
-            // ---- The power cluster (Stage 6) --------------------------
+            // ---- The power cluster ------------------------------------
             //
             // Reachable from every state but `Exiting` — see this module's
             // doc comment, "The power cluster ignores this machine's own
@@ -651,13 +636,12 @@ impl Reveal {
             // §7 is "click or **any** key reveals", and `event_to_message`
             // routes Tab, Enter and the arrows to their own messages before
             // the machine ever sees them — so all three have to wake the
-            // surface too, or the greeter would sit at the clock under a
-            // user pressing Tab. (Found live in this stage's nested-niri
-            // run, where Tab was the first key tried.) Escape is the
-            // deliberate exception: at rest there is nothing to dismiss,
-            // and it must **not** exit — PLAN.md's diagram has no such edge
-            // and a greeter that quits on Escape hands control back to
-            // greetd for no reason.
+            // surface too, or the greeter would sit at the clock under a user
+            // pressing Tab. (Found live in a nested-niri run, where Tab was
+            // the first key tried.) Escape is the deliberate exception: at
+            // rest there is nothing to dismiss, and it must **not** exit — the
+            // binding diagram has no such edge and a greeter that quits on
+            // Escape hands control back to greetd for no reason.
             (State::Idle, Message::Woke)
             | (State::Idle, Message::FocusMoved(_))
             | (State::Idle, Message::Submitted) => self.wake(now),
@@ -748,16 +732,15 @@ impl Reveal {
 
             // ---- Cancelling ------------------------------------------
             //
-            // Architecture: "in `Cancelling` any `Step` is dropped and the
-            // machine goes `Idle`" — refined by H-2 (docs/REVIEW-v0.1.md):
-            // a cancel does not stop the request it cancels, it starts a
-            // *second* one, so up to two replies can still be outstanding
-            // here. The first reply to arrive may be the *abandoned*
-            // request's rather than the cancel's own — the backend
-            // serialises them but has no message ids to tell them apart —
-            // so the machine must not fold to `Idle` until `in_flight`
-            // (already decremented above, for this very message) says
-            // nothing is left to hear back from.
+            // Any `Step` here is dropped, and the machine goes to `Idle` only
+            // after the last one owed — H-2 (docs/REVIEW-v0.1.md): a cancel
+            // does not stop the request it cancels, it starts a *second* one,
+            // so up to two replies can still be outstanding here. The first
+            // reply to arrive may be the *abandoned* request's rather than the
+            // cancel's own — the backend serialises them but has no message
+            // ids to tell them apart — so the machine must not fold to `Idle`
+            // until `in_flight` (already decremented above, for this very
+            // message) says nothing is left to hear back from.
             (State::Cancelling, Message::Step(_)) => {
                 if self.in_flight == 0 {
                     self.return_to_idle();
@@ -955,8 +938,10 @@ impl Reveal {
                 Effect::Respond(None)
             }
             Step::Success => self.hand_off(now),
-            // greetd has destroyed the session; only a fresh
-            // `create_session` can continue. The payload is PAM's own
+            // This session cannot continue; only a fresh `create_session`
+            // can. greetd still holds it, though, and refuses that request
+            // until it gets a `cancel_session`, which nothing sends on this
+            // path yet (issue #15). The payload is PAM's own
             // wording ("pam_authenticate: Authentication failure") and is
             // deliberately **not** shown: §7's copy for this is the
             // countdown below.
@@ -989,14 +974,13 @@ impl Reveal {
         // index) reads the same as "nothing configured" — `NO_SESSION_
         // COMMAND` covers both without a second message.
         //
-        // **Stage 10, M-3** (docs/REVIEW-v0.1.md): both returns below used
-        // to call `self.abandon(..)`, which never sends `cancel_session`.
-        // That is wrong *here* specifically — `hand_off` runs only after
-        // greetd has already answered `success`, so the session is
-        // configured and authenticated, and walking away without
-        // cancelling it leaves that session alive while every later
-        // `create_session` this greeter tries is refused. `cancel_with`
-        // sends the cancel `abandon` skipped.
+        // **M-3** (docs/REVIEW-v0.1.md): both returns below used to call
+        // `self.abandon(..)`, which never sends `cancel_session`. That is
+        // wrong *here* specifically — `hand_off` runs only after greetd has
+        // already answered `success`, so the session is configured and
+        // authenticated, and walking away without cancelling it leaves that
+        // session alive while every later `create_session` this greeter tries
+        // is refused. `cancel_with` sends the cancel `abandon` skipped.
         let Some(session) = self.sessions.sessions.get(self.selected_session) else {
             return self.cancel_with(now, NO_SESSION_COMMAND.to_string());
         };
@@ -1048,11 +1032,11 @@ impl Reveal {
         let delay = failure_delay(self.base_failure_delay, self.failures);
 
         self.clear_secret();
-        // The prompt deliberately **stays**: PLAN.md's failure-delay copy is
-        // "field disabled, 'Incorrect password. Try again in N s.'", and a
-        // field that vanished for the delay and came back would make the
-        // whole stack jump. `answer_field` renders it disabled because only
-        // `Prompting` accepts input.
+        // The prompt deliberately **stays**, disabled, above "Incorrect
+        // password. Try again in N s." (`docs/ARCHITECTURE.md`, Failure
+        // delay): a field that vanished for the delay and came back would make
+        // the whole stack jump. `answer_field` renders it disabled because
+        // only `Prompting` accepts input.
         self.delay_until = Some(now + delay);
         self.rejected_until = Some(now + REJECTED_FOR);
         self.message = Some(countdown_copy(delay));
@@ -1061,8 +1045,8 @@ impl Reveal {
     }
 
     /// One second of the failure delay. Also the edge that re-creates the
-    /// session once it runs out (greetd destroyed the old one on
-    /// `auth_error`).
+    /// session once it runs out. No `cancel_session` goes first, so greetd,
+    /// which still holds the failed session, refuses it (issue #15).
     fn count_down(&mut self, now: Instant) -> Effect {
         self.expire_rejection(now);
 
@@ -1097,10 +1081,10 @@ impl Reveal {
         Effect::None
     }
 
-    /// Escape, or the idle timeout, while a session is under
-    /// configuration. `now` becomes [`Self::last_activity`] — **Stage 10,
-    /// M-4** (docs/REVIEW-v0.1.md) reads it back as the moment `Cancelling`
-    /// started, for [`Self::check_cancelling_timeout`]'s watchdog.
+    /// Escape, or the idle timeout, while a session is under configuration.
+    /// `now` becomes [`Self::last_activity`] — **M-4** (docs/REVIEW-v0.1.md)
+    /// reads it back as the moment `Cancelling` started, for
+    /// [`Self::check_cancelling_timeout`]'s watchdog.
     fn cancel(&mut self, now: Instant) -> Effect {
         self.clear_secret();
         self.prompt = None;
@@ -1113,15 +1097,14 @@ impl Reveal {
     }
 
     /// Same as [`Self::cancel`], but leaves a message for the `Cancelling`
-    /// frame that follows. **Stage 10, M-3** (docs/REVIEW-v0.1.md):
-    /// [`Self::cancel`] clears `self.message` as part of its own reset, so
-    /// the copy has to be set *after* it runs, not before — hence this
-    /// helper rather than two call-site lines that would be easy to get
-    /// backwards. [`Self::return_to_idle`] clears `message` again once the
-    /// cancel's reply lands, so the copy is visible for one frame only;
-    /// that is accepted (see the finding) rather than threading the
-    /// message through `Cancelling`/`Idle` for a misconfiguration this
-    /// rare.
+    /// frame that follows. **M-3** (docs/REVIEW-v0.1.md): [`Self::cancel`]
+    /// clears `self.message` as part of its own reset, so the copy has to be
+    /// set *after* it runs, not before — hence this helper rather than two
+    /// call-site lines that would be easy to get backwards.
+    /// [`Self::return_to_idle`] clears `message` again once the cancel's reply
+    /// lands, so the copy is visible for one frame only; that is accepted (see
+    /// the finding) rather than threading the message through
+    /// `Cancelling`/`Idle` for a misconfiguration this rare.
     fn cancel_with(&mut self, now: Instant, copy: String) -> Effect {
         let effect = self.cancel(now);
         if !copy.is_empty() {
@@ -1130,12 +1113,12 @@ impl Reveal {
         effect
     }
 
-    /// **Stage 10, M-4.** `Cancelling`'s watchdog: if `cancel_session`'s
-    /// reply never arrives at all — the socket wedges, greetd is
-    /// SIGSTOPped — the surface must not sit here forever. Safe to fire
-    /// unconditionally once the timeout is up: the password is already
-    /// zeroized (`cancel`'s own job), and H-2's `in_flight` counter makes a
-    /// reply that shows up after all safe to drop wherever it lands next.
+    /// **M-4.** `Cancelling`'s watchdog: if `cancel_session`'s reply never
+    /// arrives at all — the socket wedges, greetd is SIGSTOPped — the surface
+    /// must not sit here forever. Safe to fire unconditionally once the
+    /// timeout is up: the password is already zeroized (`cancel`'s own job),
+    /// and H-2's `in_flight` counter makes a reply that shows up after all
+    /// safe to drop wherever it lands next.
     fn check_cancelling_timeout(&mut self, now: Instant) -> Effect {
         if now.duration_since(self.last_activity) >= CANCELLING_TIMEOUT {
             self.return_to_idle();
@@ -1143,14 +1126,13 @@ impl Reveal {
         Effect::None
     }
 
-    /// **Stage 10, M-4.** `Starting`'s watchdog: if `start_session`'s reply
-    /// never arrives, "Starting niri…" must not sit on screen forever with
-    /// no key that does anything. Returns to `Selecting`, never `Idle` and
-    /// never with a `cancel_session` — greetd's protocol forbids a cancel
-    /// once `start_session` has been sent (see [`Self::update`]'s
-    /// `Starting` arm). **Never an exit path**: `main.rs`'s `HANDED_OFF`
-    /// flag (H-1) must stay false on this route, and nothing here touches
-    /// it.
+    /// **M-4.** `Starting`'s watchdog: if `start_session`'s reply never
+    /// arrives, "Starting niri…" must not sit on screen forever with no key
+    /// that does anything. Returns to `Selecting`, never `Idle` and never with
+    /// a `cancel_session` — greetd's protocol forbids a cancel once
+    /// `start_session` has been sent (see [`Self::update`]'s `Starting` arm).
+    /// **Never an exit path**: `main.rs`'s `HANDED_OFF` flag (H-1) must stay
+    /// false on this route, and nothing here touches it.
     fn check_starting_timeout(&mut self, now: Instant) -> Effect {
         if now.duration_since(self.last_activity) >= STARTING_TIMEOUT {
             self.abandon(STARTING_TIMEOUT_COPY.to_string(), now)
@@ -1183,27 +1165,25 @@ impl Reveal {
         }
     }
 
-    // ---- The power cluster (Stage 6) --------------------------------------
+    // ---- The power cluster ------------------------------------------------
 
-    /// A power button took the mouse's hover. **Stage 10, M-2**
-    /// (docs/REVIEW-v0.1.md): unlike [`Self::choose`]'s `TileFocused`
-    /// counterpart, this moves only [`Self::hovered`] — never [`Self::focus`],
-    /// the keyboard ring [`Self::activate_focus`] reads. The power cluster
-    /// sits outside the centred stack the ring otherwise lives in, so the
-    /// pointer crosses it incidentally; moving the ring there left a
-    /// stray hover one Enter away from arming a shutdown the user never
-    /// meant to reach. Reachable from every state but `Exiting` (see
-    /// [`Self::update`]'s guarded arm).
+    /// A power button took the mouse's hover. **M-2** (docs/REVIEW-v0.1.md):
+    /// unlike [`Self::choose`]'s `TileFocused` counterpart, this moves only
+    /// [`Self::hovered`] — never [`Self::focus`], the keyboard ring
+    /// [`Self::activate_focus`] reads. The power cluster sits outside the
+    /// centred stack the ring otherwise lives in, so the pointer crosses it
+    /// incidentally; moving the ring there left a stray hover one Enter away
+    /// from arming a shutdown the user never meant to reach. Reachable from
+    /// every state but `Exiting` (see [`Self::update`]'s guarded arm).
     fn focus_power(&mut self, action: PowerAction, now: Instant) -> Effect {
         self.last_activity = now;
         self.hovered = Some(action);
         Effect::None
     }
 
-    /// The mouse left a power button. **Stage 10, M-2.** The other half of
+    /// The mouse left a power button. **M-2.** The other half of
     /// [`Self::focus_power`] — without it, [`Self::hovered`] would stick to
-    /// whichever button was last entered even after the pointer moved
-    /// away.
+    /// whichever button was last entered even after the pointer moved away.
     fn blur_power(&mut self, now: Instant) -> Effect {
         self.last_activity = now;
         self.hovered = None;
@@ -1362,19 +1342,18 @@ impl Reveal {
             field: self.username_field_open || self.prompt.is_some(),
             sessions: self.session_pill_count(),
             // Always present, matching `Self::power_view` being drawn
-            // regardless of `state` — this module's doc comment, "The
-            // power cluster ignores this machine's own state". Tab/arrow
-            // *reach* is still `Selecting`-only in this stage (only
-            // `Self::move_focus` consults this layout at all); a mouse
-            // click reaches every button unconditionally via
-            // `Self::activate_power`.
+            // regardless of `state` — this module's doc comment, "The power
+            // cluster ignores this machine's own state". Tab/arrow *reach* is
+            // still `Selecting`-only (only `Self::move_focus` consults this
+            // layout at all); a mouse click reaches every button
+            // unconditionally via `Self::activate_power`.
             power: power::ALL.to_vec(),
         }
     }
 
-    /// How many tiles are drawn. `show_user_list #false` hides them all;
-    /// the "Not listed?" entry is always offered regardless (Architecture's
-    /// Users row).
+    /// How many tiles are drawn. `show_user_list #false` hides them all; the
+    /// "Not listed?" entry is always offered regardless
+    /// (`docs/ARCHITECTURE.md`, "Decisions", Users row).
     fn tile_count(&self) -> usize {
         if self.show_user_list {
             self.users.users.len()
@@ -1385,11 +1364,11 @@ impl Reveal {
 
     /// How many session pills are drawn. Gated three ways: only while
     /// `Selecting` (session choice belongs with the rest of the pre-login
-    /// picks — tiles and the username field — not mid-conversation), only
-    /// when `show_sessions` is configured, and only when there is more
-    /// than one session to choose between (style guide §7: "Session pills
-    /// only when configured, and only when more than one session is
-    /// installed" — a lone session has nothing to select). **Stage 7.**
+    /// picks — tiles and the username field — not mid-conversation), only when
+    /// `show_sessions` is configured, and only when there is more than one
+    /// session to choose between (style guide §7: "Session pills only when
+    /// configured, and only when more than one session is installed" — a lone
+    /// session has nothing to select).
     fn session_pill_count(&self) -> usize {
         if self.state == State::Selecting && self.show_sessions && self.sessions.sessions.len() > 1
         {
@@ -1469,13 +1448,13 @@ impl Reveal {
                 | State::Creating
                 | State::Prompting
                 | State::Authenticating
-                // **Stage 10, M-4** (docs/REVIEW-v0.1.md): before this,
-                // neither state armed any timer at all, so a greetd that
-                // never answered `cancel_session`/`start_session` left the
-                // surface stuck forever with no key that did anything. The
-                // `Message::Tick` arms these two states route to —
-                // `check_cancelling_timeout`/`check_starting_timeout` —
-                // are their watchdogs.
+                // **M-4** (docs/REVIEW-v0.1.md): before this, neither state
+                // armed any timer at all, so a greetd that never answered
+                // `cancel_session`/`start_session` left the surface stuck
+                // forever with no key that did anything. The `Message::Tick`
+                // arms these two states route to —
+                // `check_cancelling_timeout`/`check_starting_timeout` — are
+                // their watchdogs.
                 | State::Cancelling
                 | State::Starting
         )
@@ -1525,11 +1504,10 @@ impl Reveal {
                     stack = stack.push(self.sessions_view(t));
                 }
             }
-            // **Stage 7.** Neither state renders the greetd conversation —
-            // `Starting`'s own screen title is the whole point, and
-            // `Exiting` is the same frame held one instant longer while the
-            // process is on its way out (see `Self::starting_view`'s doc
-            // comment).
+            // Neither state renders the greetd conversation — `Starting`'s own
+            // screen title is the whole point, and `Exiting` is the same frame
+            // held one instant longer while the process is on its way out (see
+            // `Self::starting_view`'s doc comment).
             State::Starting | State::Exiting => {
                 stack = stack.push(self.starting_view(t));
             }
@@ -1652,12 +1630,11 @@ impl Reveal {
         }
 
         let not_listed_focused = self.focus == FocusTarget::NotListed;
-        // The same column shape as a user tile, with the theme's person
-        // glyph (`avatar::placeholder`, a `UserRound` in the initials disc)
-        // where the avatar would be, so the strip reads as one row of tiles
-        // (PLAN.md Stage 6). The disc is taller than the 44 px hit-target
-        // floor, so `Length::Shrink` matches the user tiles above rather than
-        // pinning a fixed height.
+        // The same column shape as a user tile, with the theme's person glyph
+        // (`avatar::placeholder`, a `UserRound` in the initials disc) where
+        // the avatar would be, so the strip reads as one row of tiles. The
+        // disc is taller than the 44 px hit-target floor, so `Length::Shrink`
+        // matches the user tiles above rather than pinning a fixed height.
         let not_listed_content = column![
             avatar::placeholder(t, t.sizes.avatar_lock),
             text("Not listed?")
@@ -1682,11 +1659,11 @@ impl Reveal {
         strip.into()
     }
 
-    /// **Stage 7.** The session-pill row: style guide §7's "ivory pills
-    /// below the field", one per [`Self::sessions`] entry, terracotta when
-    /// selected. Only ever reached through [`Self::view`]'s `Selecting`
-    /// arm, guarded by [`Self::session_pill_count`] — see that method's
-    /// doc comment for the three-way gate.
+    /// The session-pill row: style guide §7's "ivory pills below the field",
+    /// one per [`Self::sessions`] entry, terracotta when selected. Only ever
+    /// reached through [`Self::view`]'s `Selecting` arm, guarded by
+    /// [`Self::session_pill_count`] — see that method's doc comment for the
+    /// three-way gate.
     ///
     /// `style::button::list_row` rather than `selection_tile`: the tiles
     /// above are square grid tiles at `radii.tile`, but a session pill is a
@@ -1737,14 +1714,14 @@ impl Reveal {
         stack.into()
     }
 
-    /// **Stage 7.** The `Starting`/`Exiting` surface: style guide §7's
-    /// screen title — `screen_title` (44 px), the display (serif) face,
-    /// centred over the `LockAwake` scrim `main.rs` already draws for every
-    /// awake state. Unlike [`Self::account`]'s `launcher_input`-sized text,
-    /// this is the same visual weight as [`crate::modules::clock::Clock`]'s
-    /// at-rest clock line — the greeter's one other full-size title —
-    /// because a handoff in progress deserves the same prominence as the
-    /// clock it is about to replace.
+    /// The `Starting`/`Exiting` surface: style guide §7's screen title —
+    /// `screen_title` (44 px), the display (serif) face, centred over the
+    /// `LockAwake` scrim `main.rs` already draws for every awake state. Unlike
+    /// [`Self::account`]'s `launcher_input`-sized text, this is the same
+    /// visual weight as [`crate::modules::clock::Clock`]'s at-rest clock line
+    /// — the greeter's one other full-size title — because a handoff in
+    /// progress deserves the same prominence as the clock it is about to
+    /// replace.
     fn starting_view(&self, t: &Theme) -> Element<'_, Message> {
         text(STARTING_COPY)
             .font(display_font(t))
@@ -1838,8 +1815,8 @@ fn field_padding(t: &Theme) -> iced::Padding {
     }
 }
 
-/// `failure_delay × min(failures, 5)` — Architecture's escalating,
-/// greeter-side delay.
+/// `failure_delay × min(failures, 5)` — the escalating, greeter-side delay
+/// (`docs/ARCHITECTURE.md`, "Reveal state machine").
 fn failure_delay(base: Duration, failures: u32) -> Duration {
     base * failures.min(MAX_FAILURE_MULTIPLIER)
 }
@@ -1926,7 +1903,7 @@ pub fn event_to_message(event: &iced::Event) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -2172,15 +2149,15 @@ mod tests {
             vec![
                 Call::CreateSession("jordan".to_string()),
                 Call::Respond { secret: true },
-                // greetd destroyed the session on auth_error, so the retry
-                // is a fresh `create_session`, never another `respond`.
+                // The failed session cannot continue, so the retry is a
+                // fresh `create_session`, never another `respond`. The real
+                // greetd also wants a `cancel_session` first (issue #15).
                 Call::CreateSession("jordan".to_string()),
             ]
         );
     }
 
-    /// The field stays on screen for the delay, disabled — PLAN.md's
-    /// wording, and no layout jump.
+    /// The field stays on screen for the delay, disabled, with no layout jump.
     #[tokio::test]
     async fn the_field_stays_up_and_disabled_while_delaying() {
         let mut harness = Harness::new(
@@ -2655,7 +2632,7 @@ mod tests {
         assert!(!harness.reveal.is_awake());
     }
 
-    // ---- The power cluster (Stage 6) --------------------------------------
+    // ---- The power cluster ------------------------------------------------
 
     #[tokio::test]
     async fn a_first_click_arms_the_confirm_without_executing() {
@@ -2827,10 +2804,10 @@ mod tests {
         assert_eq!(harness.reveal.power_error, None);
     }
 
-    /// The whole point of Stage 6's design ("The power cluster ignores
-    /// this machine's own state"): a click reaches [`Effect::Power`] from
-    /// states that have nothing to do with the login flow at all —
-    /// `Idle` included, and mid-conversation states like `Prompting` and
+    /// The whole point of the power cluster's design ("The power cluster
+    /// ignores this machine's own state"): a click reaches [`Effect::Power`]
+    /// from states that have nothing to do with the login flow at all — `Idle`
+    /// included, and mid-conversation states like `Prompting` and
     /// `Authenticating`.
     #[tokio::test]
     async fn power_clicks_work_from_every_state_except_exiting() {
@@ -2881,7 +2858,7 @@ mod tests {
         assert_eq!(harness.calls().len(), 1, "no extra greetd call was made");
     }
 
-    // ---- Sessions and the Starting handoff (Stage 7) ----------------------
+    // ---- Sessions and the Starting handoff --------------------------------
 
     fn two_sessions() -> session::List {
         session::List {
@@ -3403,10 +3380,9 @@ mod tests {
         harness.send(Message::FocusMoved(focus::Move::Next)).await;
         assert_eq!(harness.reveal.focus, focus::FocusTarget::NotListed);
 
-        // Stage 6: the power cluster is now part of the same ring — see
-        // `Reveal::layout`'s doc comment — so Tab continues into it before
-        // wrapping back to the first tile, rather than wrapping straight
-        // from "Not listed?".
+        // The power cluster is part of the same ring — see `Reveal::layout`'s
+        // doc comment — so Tab continues into it before wrapping back to the
+        // first tile, rather than wrapping straight from "Not listed?".
         for action in power::ALL {
             harness.send(Message::FocusMoved(focus::Move::Next)).await;
             assert_eq!(harness.reveal.focus, focus::FocusTarget::Power(action));
@@ -3647,9 +3623,9 @@ mod tests {
         );
     }
 
-    /// `Woke` must never carry the key that produced it — PLAN.md's
-    /// security invariants, and the reason the reveal never seeds the
-    /// password from the waking keystroke.
+    /// `Woke` must never carry the key that produced it —
+    /// `docs/ARCHITECTURE.md`'s security invariants, and the reason the reveal
+    /// never seeds the password from the waking keystroke.
     #[test]
     fn the_wake_message_carries_no_key_content() {
         use iced::keyboard::{Event as Keyboard, Key, Location, Modifiers};

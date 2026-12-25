@@ -17,7 +17,7 @@
 //! *synchronously*, so decoding ourselves and handing back RGBA bytes is
 //! not an optimization here — it is the fix for a real "never renders" bug.
 //!
-//! # Fallback contract (binding — Architecture, PLAN.md)
+//! # Fallback contract (binding — `docs/ARCHITECTURE.md`, "Decisions")
 //!
 //! Every failure mode here — unreadable file, undecodable bytes, a decoded
 //! image with a zero width or height — returns `None` and logs one
@@ -33,12 +33,13 @@
 //! Every successful decode is downscaled to [`MAX_DIMENSION`] and cached at
 //! `<state_dir>/wallpaper.rgba`, so a later boot reads pixels straight off
 //! disk instead of paying a full image-codec decode again. Unlike the
-//! lockscreen's `$XDG_CACHE_HOME`-based cache, the cache path here is
-//! wherever `config::GreeterConfig::state_dir` says — **never** `$HOME` or
-//! any XDG variable, because the greeter process's home is `/` (PLAN.md's
-//! verified environment facts) and has no such directories to offer.
-//! `state_dir` itself is created by tmpfiles.d (`0750 greeter greeter`),
-//! never by this crate — see `contrib/tmpfiles.d/midgard-greeter.conf`.
+//! lockscreen's `$XDG_CACHE_HOME`-based cache, the cache path here is wherever
+//! `config::GreeterConfig::state_dir` says — **never** `$HOME` or any XDG
+//! variable, because the greeter process's home is `/`
+//! (`docs/ARCHITECTURE.md`, "Environment") and has no such directories to
+//! offer. `state_dir` itself is created by tmpfiles.d (`0750 greeter
+//! greeter`), never by this crate — see
+//! `contrib/tmpfiles.d/midgard-greeter.conf`.
 //!
 //! Invalidation is by content key, not by trusting the file: the cache
 //! header stores a hash of (source path, mtime, size), recomputed from the
@@ -58,17 +59,16 @@
 //!
 //! # Boot-time cost and the warm-up ticks
 //!
-//! The decode (disk read + image codec + an RGBA copy, or a cache-hit
-//! file read) happens off the UI thread — [`load_task`] hands it to
-//! `spawn_blocking` — so it never blocks `Greeter::boot` itself. But
-//! per the `Handle::from_rgba` note above, the GPU upload for a large
-//! buffer is still asynchronous, and this crate's window only redraws on
-//! an explicit wake. `main.rs` arms a short burst of sub-second redraw
-//! ticks after `Message::WallpaperLoaded` delivers a handle (ported from
-//! the lockscreen's post-Stage-7 fix, `WALLPAPER_WARMUP_FRAMES`/
-//! `WALLPAPER_WARMUP_INTERVAL`) so the uploaded texture reaches the screen
-//! within about a second of the decode finishing, rather than waiting for
-//! the clock's next minute tick.
+//! The decode (disk read + image codec + an RGBA copy, or a cache-hit file
+//! read) happens off the UI thread — [`load_task`] hands it to
+//! `spawn_blocking` — so it never blocks `Greeter::boot` itself. But per the
+//! `Handle::from_rgba` note above, the GPU upload for a large buffer is still
+//! asynchronous, and this crate's window only redraws on an explicit wake.
+//! `main.rs` arms a short burst of sub-second redraw ticks after
+//! `Message::WallpaperLoaded` delivers a handle (ported from the lockscreen's
+//! later fix, `WALLPAPER_WARMUP_FRAMES`/ `WALLPAPER_WARMUP_INTERVAL`) so the
+//! uploaded texture reaches the screen within about a second of the decode
+//! finishing, rather than waiting for the clock's next minute tick.
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -87,11 +87,10 @@ const CACHE_MAGIC: &[u8; 8] = b"MIDGAWG1";
 /// (u32 LE), then exactly `width * height * 4` RGBA bytes.
 const CACHE_HEADER_LEN: usize = 24;
 
-/// The longest side the cached wallpaper is downscaled to (PLAN.md's Stage
-/// 3 instructions: "downscale to 3840"). `ContentFit::Cover` crops/scales
-/// at render time anyway, so pixels beyond ~4K density never reach the
-/// screen — downscaling once at cache-build time shrinks the cache file,
-/// the boot-time read, and every subsequent GPU upload.
+/// The longest side the cached wallpaper is downscaled to. `ContentFit::Cover`
+/// crops/scales at render time anyway, so pixels beyond ~4K density never
+/// reach the screen — downscaling once at cache-build time shrinks the cache
+/// file, the boot-time read, and every subsequent GPU upload.
 const MAX_DIMENSION: u32 = 3840;
 
 /// The cache file's fixed name under `state_dir`.
@@ -284,7 +283,7 @@ pub fn load_task(
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -306,11 +305,9 @@ mod tests {
         bytes
     }
 
-    /// The happy path, exercised through the public [`load`] entry point
-    /// (not a lower-level `decode` helper — this module has no production
-    /// caller for one yet; Stage 4's avatar loading is expected to add one,
-    /// the way the lockscreen's `modules::reveal::load_avatar` reuses its
-    /// own `wallpaper::decode`, and can reintroduce the split then).
+    /// The happy path, exercised through the public [`load`] entry point (not
+    /// a lower-level `decode` helper — this module has no production caller
+    /// for one: avatar loading has its own small decoder in `modules::users`).
     #[test]
     fn valid_png_loads_to_a_handle() {
         // A dedicated state dir, not the shared `temp_dir()` root: `load`

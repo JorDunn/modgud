@@ -1,53 +1,37 @@
 //! modgud: a greetd frontend for the Midgard desktop environment.
 //!
-//! # Stage 1: crate skeleton
+//! This file is the iced application: it owns the window, starts the
+//! background tasks, layers the view, and turns the reveal machine's `Effect`s
+//! into work. `docs/ARCHITECTURE.md` describes the whole app.
 //!
-//! Stage 1 wired up the dependency set and module layout without a window:
-//! `main` printed the crate version and exited non-zero.
+//! # Connecting to greetd
 //!
-//! # Stage 2: the greetd backend (no UI)
+//! **What `boot()` does with a connect failure.** `GreetdBackend::connect` can
+//! fail (no `$GREETD_SOCK`, nothing listening — the common case outside a real
+//! greetd session, e.g. this crate's own `cargo test`/nested-niri dev loop
+//! before `fake-greetd` is started). [`Greeter::backend`] remembers the
+//! `Result`; `view` renders the `Err` arm's message under the clock instead of
+//! leaving a silent blank screen, and any `Backend` call attempted without one
+//! answers the reveal machine with `Step::Unavailable`. **This is not an error
+//! state that exits**: per `CLAUDE.md`'s exit-code invariant, `iced::exit()`
+//! is constructed in exactly one place — the `Effect::Exit` arm of
+//! [`Greeter::apply`], which the machine reaches only from `Starting` after
+//! `Step::Success`. A connect failure just sits on screen until the process is
+//! killed.
 //!
-//! `backend.rs` and `greetd.rs` landed in full — the `Backend` trait,
-//! `Step`, `Password`, and `GreetdBackend` — but `main.rs` stayed the Stage
-//! 1 placeholder, so nothing in the non-test build constructed a
-//! `GreetdBackend` yet. Two `#[allow(dead_code)]` module attributes stood
-//! in for Stage 1's crate-level one.
-//!
-//! # Stage 3: window, wallpaper, clock, battery cluster
-//!
-//! This stage is the first real iced application. `boot()` now connects to
-//! `$GREETD_SOCK` via `GreetdBackend::connect()` (Stage 2's own doc comment
-//! names this exact call site), so Stage 2's two `#[allow(dead_code)]`
-//! attributes are gone. Everything `Backend`/`GreetdBackend` expose is
-//! reachable from `main` from here on.
-//!
-//! **What `boot()` does with a connect failure.** `GreetdBackend::connect`
-//! can fail (no `$GREETD_SOCK`, nothing listening — the common case outside
-//! a real greetd session, e.g. this crate's own `cargo test`/nested-niri
-//! dev loop before `fake-greetd` is started). [`Greeter::backend`]
-//! remembers the `Result`; `view` renders the `Err` arm's message under the
-//! clock instead of leaving a silent blank screen, and (since Stage 5) any
-//! `Backend` call attempted without one answers the reveal machine with
-//! `Step::Unavailable`. **This is not an error state that exits**: per
-//! `CLAUDE.md`'s exit-code invariant, `iced::exit()` is constructed in
-//! exactly one place — the `Effect::Exit` arm of [`Greeter::apply`], which
-//! the machine reaches only from `Starting` after `Step::Success`. A
-//! connect failure just sits on screen until the process is killed.
+//! # The window and what it draws
 //!
 //! **The window.** A plain `iced::application`, not a session-lock or
-//! layer-shell surface (PLAN.md's Architecture: "Plain iced 0.14 window,
-//! fullscreened by a niri window rule"). `window::Settings.fullscreen` is
-//! set here *in addition to* `contrib/niri-greeter.kdl`'s own
-//! `open-fullscreen true` window rule — PLAN.md's "Risks and open
-//! questions" flagged that the two might fight; nothing observed fighting
-//! them in this stage (see this stage's handoff for the nested-niri
-//! result), so both stay. `exit_on_close_request` is turned off
-//! deliberately: iced's default (`true`) would let a stray
-//! `WindowEvent::CloseRequested` end the run loop with `Ok(())` for no
-//! reason this crate asked for — exactly the shape [`HANDED_OFF`] and
-//! [`exit_code`] exist to catch (Stage 10, docs/REVIEW-v0.1.md H-1) — for a
-//! window that has no close button and no legitimate reason to receive that
-//! event at all.
+//! layer-shell surface (`docs/ARCHITECTURE.md`, "Decisions", Window row).
+//! `window::Settings.fullscreen` is set here *in addition to*
+//! `contrib/niri-greeter.kdl`'s own `open-fullscreen true` window rule. The
+//! two could have fought, but a nested-niri run showed no conflict, so both
+//! stay. `exit_on_close_request` is turned off deliberately: iced's default
+//! (`true`) would let a stray `WindowEvent::CloseRequested` end the run loop
+//! with `Ok(())` for no reason this crate asked for — exactly the shape
+//! [`HANDED_OFF`] and [`exit_code`] exist to catch (docs/REVIEW-v0.1.md H-1) —
+//! for a window that has no close button and no legitimate reason to receive
+//! that event at all.
 //!
 //! **The wallpaper.** Decoded off the UI thread (`wallpaper::load_task`,
 //! `Task::perform`ed from `boot`) and cached under `config.state_dir` — see
@@ -59,32 +43,28 @@
 //! for a redraw".
 //!
 //! **Layering**, back to front: an unconditional ink container (the
-//! wallpaper's fallback — if `self.wallpaper` is `None`, or the image
-//! layer above it draws nothing, the ink shows through with no `if`/`else`
-//! needed here), the wallpaper image when loaded (`ContentFit::Cover`),
-//! the §2 lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake`
-//! once the reveal machine is awake), the centred clock/date column
-//! (`modules::clock`) plus the reveal surface and the backend-error message
-//! when present, and the top-right battery cluster (`modules::battery`)
-//! with an empty `Space` reserved for Stage 6's power buttons.
+//! wallpaper's fallback — if `self.wallpaper` is `None`, or the image layer
+//! above it draws nothing, the ink shows through with no `if`/`else` needed
+//! here), the wallpaper image when loaded (`ContentFit::Cover`), the §2
+//! lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake` once the
+//! reveal machine is awake), the centred clock/date column (`modules::clock`)
+//! plus the reveal surface and the backend-error message when present, and the
+//! top-right cluster: the battery (`modules::battery`) and the power buttons
+//! (`Reveal::power_view`).
 //!
-//! # Stage 4: user discovery, avatars, state file
+//! # Users and saved state
 //!
-//! `boot()` now also reads `state_file::read` synchronously (one small file,
-//! not worth a `Task`) and kicks off `modules::users::discover` as a third
-//! parallel `Task`, following the same "one `Task`, one message, one field"
-//! shape `wallpaper`/`backend` already use.
+//! `boot()` reads `state_file::read` synchronously (one small file, not worth
+//! a `Task`) and starts `modules::users::discover` as a parallel `Task`,
+//! following the same "one `Task`, one message, one field" shape
+//! `wallpaper`/`backend` use.
 //!
-//! # Stage 5: the reveal machine, and the one exit
+//! # The reveal machine, and the one exit
 //!
-//! `Greeter` gains one field, `reveal: modules::reveal::Reveal`, and with
-//! it the whole login flow. The roster and the state file's contents moved
-//! *into* that struct (they were `Greeter::users`/`Greeter::state` in Stage
-//! 4): `Reveal::update`'s signature is binding — `(&mut self, Message,
-//! Instant) -> Effect` — so everything a transition needs has to be
-//! reachable from `self`. Both Stage 4 `#[allow(dead_code)]` attributes are
-//! gone with them, as are every `// Stage 5:` allow in `backend.rs` and
-//! `greetd.rs`: [`Greeter::converse`] now calls `Backend` methods for real.
+//! `Greeter::reveal` holds the whole login flow. The roster and the state
+//! file's contents live *inside* that struct: `Reveal::update`'s signature is
+//! binding — `(&mut self, Message, Instant) -> Effect` — so everything a
+//! transition needs has to be reachable from `self`.
 //!
 //! **The effect boundary.** `modules::reveal` decides; this file acts.
 //! [`Greeter::apply`] is the only translation site, and its
@@ -100,50 +80,40 @@
 //! `Step::Unavailable(greetd::NOT_CONNECTED)` a dead socket would produce,
 //! rather than silently doing nothing.
 //!
-//! # Stage 6: power controls, caps-lock and layout indicators
+//! # Power controls, caps-lock and layout indicators
 //!
-//! `Greeter` gains `keyboard: modules::keyboard::Keyboard` and the top-right
-//! cluster's empty `Space` (Stage 3's placeholder) is filled by
-//! `Reveal::power_view`. Both new pieces share one property that sets them
-//! apart from everything Stages 3–5 added: **they render regardless of
+//! `Reveal::power_view` and `Greeter::keyboard` share one property that sets
+//! them apart from the rest of the screen: **they render regardless of
 //! `Reveal::is_awake`**, in `Greeter::view`, right alongside `self.reveal
 //! .view(..)`'s awake-gated call rather than inside it — see `modules::
 //! reveal`'s doc comment ("The power cluster ignores this machine's own
 //! state") and `modules::keyboard::Keyboard::view`'s doc comment for why.
 //!
-//! `Effect::Power` is the one new arm in [`Greeter::apply`], and the one
-//! `reveal::Effect` variant that does **not** go through
-//! [`Greeter::converse`] — it has nothing to do with greetd, and
-//! `modules::power::execute` already carries its own `Result` rather than
-//! needing the "no backend connected" fallback `converse` exists for.
+//! `Effect::Power` is the one `reveal::Effect` variant that calls a service
+//! but does **not** go through [`Greeter::converse`] — it has nothing to do
+//! with greetd, and `modules::power::execute` already carries its own `Result`
+//! rather than needing the "no backend connected" fallback `converse` exists
+//! for.
 //!
 //! The caps-lock heuristic reads a **second**, independent
 //! `iced::event::listen_with` call in `Greeter::subscription`, mapped to
 //! `Message::Keyboard` — not a widened `reveal::Message`. `modules::
 //! reveal::event_to_message` (the listener `input` already subscribes)
-//! deliberately drops every key's content (Stage 5's
-//! `the_wake_message_carries_no_key_content` test), so a second listener
-//! was the only way to get the actual key without weakening that
-//! guarantee. See `modules::keyboard`'s doc comment for the redaction that
-//! follows from reading every keystroke, including the ones typed into
-//! the password field.
+//! deliberately drops every key's content (its
+//! `the_wake_message_carries_no_key_content` test), so a second listener was
+//! the only way to get the actual key without weakening that guarantee. See
+//! `modules::keyboard`'s doc comment for the redaction that follows from
+//! reading every keystroke, including the ones typed into the password field.
 //!
-//! # Stage 7: sessions, the "Starting niri…" handoff, session-failed return
+//! # The "Starting niri…" handoff
 //!
-//! [`Greeter::apply`]'s `Effect::Start` arm finally fills in the Stage 5
-//! `TODO`: it writes `state.toml` (via the new free function
-//! [`record_start`]) *before* calling `Backend::start_session`, so a start
-//! that never completes still leaves the timestamp the next boot's
-//! session-failed banner (already wired since Stage 5) reads. `self.config`
-//! — carried since Stage 3 with a growing `#[allow(dead_code)]` — is what
-//! finally gets read here (`state_dir`), so that allow is gone for good.
-//!
-//! Session discovery and selection, the `env` this stage adds
-//! (`XDG_SESSION_TYPE`/`XDG_CURRENT_DESKTOP`), and the dedicated
-//! `screen_title` "Starting niri…" view all live inside `modules::session`
-//! and `modules::reveal` — nothing else changes in this file's own
-//! `boot`/`view`/`subscription` shape, unlike Stage 6's two new fields and
-//! two new subscriptions.
+//! [`Greeter::apply`]'s `Effect::Start` arm writes `state.toml` (via the free
+//! function [`record_start`]) *before* calling `Backend::start_session`, so a
+//! start that never completes still leaves the timestamp the next boot's
+//! session-failed banner reads. Session discovery and selection, the `env`
+//! passed along (`XDG_SESSION_TYPE`/`XDG_CURRENT_DESKTOP`), and the dedicated
+//! `screen_title` "Starting niri…" view all live inside `modules::session` and
+//! `modules::reveal`.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -223,9 +193,9 @@ fn main() -> ExitCode {
             fullscreen: true,
             decorations: false,
             // See this file's module doc comment: the sole `exit(0)` arm
-            // belongs to Stage 5's reveal machine. A stray close request
-            // must never let iced's default handling end the run loop with
-            // `Ok(())`, which becomes process exit 0.
+            // belongs to the reveal machine. A stray close request must never
+            // let iced's default handling end the run loop with `Ok(())`,
+            // which becomes process exit 0.
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "io.nodetwo.Midgard.Greeter".to_string(),
@@ -260,22 +230,21 @@ fn exit_code(result: iced::Result, handed_off: bool) -> ExitCode {
     }
 }
 
-/// The greeter's whole state. Grows across the remaining stages toward
-/// PLAN.md's Architecture `struct Greeter` (adding `power`, `keyboard`,
-/// `users`, `sessions`, `reveal`, `state_file`); this stage adds the
-/// window/visuals fields plus the connected backend.
+/// The greeter's whole state (`docs/ARCHITECTURE.md`, "App shape"): the
+/// window's visuals, the connected backend, and the reveal machine, which owns
+/// the users, the sessions and the saved state itself.
 struct Greeter {
     /// The design-system theme, built once at boot (`Theme::saola()`, no
     /// `colors {}` override support yet) and bridged to `iced::Theme` by
     /// [`Greeter::theme`] on every render.
     theme: Theme,
-    /// Read once in `boot`, never re-read (Architecture: no live reload).
-    /// `wallpaper`/`state_dir` are consumed at boot to build the wallpaper
-    /// task before this field is even set; `hide_users`, `failure_delay`,
-    /// `session_command` and `show_sessions` are consumed inside
-    /// `modules::reveal::Reveal::new` (Stages 4/5/7). **Stage 7** is what
-    /// finally reads this field itself, in `Greeter::apply`'s
-    /// `Effect::Start` arm — `state_dir` is where `record_start` writes.
+    /// Read once in `boot`, never re-read (`docs/ARCHITECTURE.md`,
+    /// "Decisions", Config row). `wallpaper`/`state_dir` are consumed at boot
+    /// to build the wallpaper task before this field is even set;
+    /// `hide_users`, `failure_delay`, `session_command` and `show_sessions`
+    /// are consumed inside `modules::reveal::Reveal::new`. This field itself
+    /// is read in `Greeter::apply`'s `Effect::Start` arm — `state_dir` is
+    /// where `record_start` writes.
     config: GreeterConfig,
     /// The §7 wallpaper ground. `None` until `Message::WallpaperLoaded`
     /// delivers a handle (or forever, on any decode failure) — either way,
@@ -306,21 +275,21 @@ struct Greeter {
     /// Instant) -> Effect`), so everything a transition needs has to be
     /// reachable from `self`.
     reveal: Reveal,
-    /// The caps-lock guess and the XKB layout name (Stage 6). See
-    /// `modules::keyboard`'s doc comment for why this reads every keypress
-    /// through its **own** listener (below, in [`Greeter::subscription`])
-    /// rather than widening `reveal::Message`.
+    /// The caps-lock guess and the XKB layout name. See `modules::keyboard`'s
+    /// doc comment for why this reads every keypress through its **own**
+    /// listener (below, in [`Greeter::subscription`]) rather than widening
+    /// `reveal::Message`.
     keyboard: Keyboard,
 }
 
 impl Greeter {
     /// Boot. Connects to greetd and starts the wallpaper decode as two
     /// parallel `Task`s rather than blocking on either — see this file's
-    /// module doc comment for why a connect failure is not fatal to
-    /// startup, and `wallpaper.rs`'s doc comment for why the decode must
-    /// not run synchronously here either (the same "don't block the first
-    /// frame" reasoning saola-lockscreen's Stage 7 H-1 fix documents in
-    /// detail for its own boot-time wallpaper decode).
+    /// module doc comment for why a connect failure is not fatal to startup,
+    /// and `wallpaper.rs`'s doc comment for why the decode must not run
+    /// synchronously here either (the same "don't block the first frame"
+    /// reasoning saola-lockscreen's own H-1 fix documents in detail for its
+    /// own boot-time wallpaper decode).
     fn boot() -> (Self, Task<Message>) {
         let config = GreeterConfig::load();
 
@@ -335,12 +304,10 @@ impl Greeter {
             Message::WallpaperLoaded,
         );
 
-        // `GreetdBackend::connect` is `async` and reads `$GREETD_SOCK`
-        // itself (`greetd.rs`'s own doc comment names this exact call
-        // site as Stage 3's job). The successful arm is boxed into
-        // `Arc<dyn Backend>` here — the one place in the crate that
-        // erases `GreetdBackend`'s concrete type — matching PLAN.md's
-        // Architecture (`struct Greeter { backend: Arc<dyn Backend>, .. }`).
+        // `GreetdBackend::connect` is `async` and reads `$GREETD_SOCK` itself.
+        // The successful arm is boxed into `Arc<dyn Backend>` here — the one
+        // place in the crate that erases `GreetdBackend`'s concrete type
+        // (`docs/ARCHITECTURE.md`, "App shape").
         let backend_task = Task::perform(GreetdBackend::connect(), |result| {
             Message::BackendConnected(result.map(|backend| Arc::new(backend) as Arc<dyn Backend>))
         });
@@ -498,11 +465,11 @@ impl Greeter {
                 self.converse(move |backend| backend.create_session(username))
             }
 
-            // Never cancelled once started: a dropped `respond` future
-            // frees its copy of the password unzeroed (Stage 2's handoff).
-            // `Task::perform` does not cancel, and nothing here does
-            // either — a stale reply is dropped by the state machine, not
-            // by killing the future.
+            // Never cancelled once started: a dropped `respond` future frees
+            // its copy of the password unzeroed (see `greetd.rs`).
+            // `Task::perform` does not cancel, and nothing here does either —
+            // a stale reply is dropped by the state machine, not by killing
+            // the future.
             Effect::Respond(response) => self.converse(move |backend| backend.respond(response)),
 
             Effect::Cancel => self.converse(|backend| backend.cancel_session()),
@@ -513,14 +480,13 @@ impl Greeter {
                 cmd,
                 env,
             } => {
-                // **Stage 7**, replacing the earlier stages' `TODO`. Writes
-                // the state file *before* the handoff — PLAN.md's
-                // Architecture: "written in exactly one place" — so a start
-                // that never completes still leaves the timestamp the next
-                // boot's session-failed banner reads. A write failure is
-                // silent, the same "best-effort, never blocks the login"
-                // rule `wallpaper.rs`'s cache-write already follows: this
-                // is record-keeping for a *future* boot, not something the
+                // Writes the state file *before* the handoff, and nowhere else
+                // (`docs/ARCHITECTURE.md`, "Reveal state machine", State file)
+                // — so a start that never completes still leaves the timestamp
+                // the next boot's session-failed banner reads. A write failure
+                // is silent, the same "best-effort, never blocks the login"
+                // rule `wallpaper.rs`'s cache-write already follows: this is
+                // record-keeping for a *future* boot, not something the
                 // handoff in front of the user right now depends on.
                 let now_unix = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -529,12 +495,12 @@ impl Greeter {
                 self.converse(move |backend| backend.start_session(cmd, env))
             }
 
-            // Stage 6: the two-step confirm's second click/Enter. Never
-            // routed through `Greeter::converse` — this has nothing to do
-            // with greetd, and a "no backend" fallback would be the wrong
-            // answer for a D-Bus call that has its own, unrelated error
-            // path (`modules::power::execute` already returns `Err` for
-            // every failure it can see, no `Option` fallback needed).
+            // The two-step confirm's second click/Enter. Never routed through
+            // `Greeter::converse` — this has nothing to do with greetd, and a
+            // "no backend" fallback would be the wrong answer for a D-Bus call
+            // that has its own, unrelated error path
+            // (`modules::power::execute` already returns `Err` for every
+            // failure it can see, no `Option` fallback needed).
             Effect::Power(action) => Task::perform(modules::power::execute(action), |result| {
                 Message::Reveal(modules::reveal::Message::PowerCompleted(result))
             }),
@@ -663,10 +629,10 @@ impl Greeter {
         );
         layers = layers.push(centred);
 
-        // The top-right battery + power cluster. `Reveal::power_view`
-        // draws unconditionally (Stage 6) — see that method's doc comment
-        // for why the power buttons cannot wait for `is_awake()` the way
-        // the rest of `self.reveal.view` does.
+        // The top-right battery + power cluster. `Reveal::power_view` draws
+        // unconditionally — see that method's doc comment for why the power
+        // buttons cannot wait for `is_awake()` the way the rest of
+        // `self.reveal.view` does.
         let cluster = row![
             self.battery.view(&self.theme).map(Message::Battery),
             self.reveal.power_view(&self.theme).map(Message::Reveal),
@@ -701,12 +667,12 @@ impl Greeter {
     ///    *captures* Escape without publishing a message of its own, so a
     ///    listener that skipped captured events would never see the Escape
     ///    that dismisses the prompt.
-    /// 6. The keyboard-layout event stream (Stage 6).
-    /// 7. A **second**, independent key listener for the caps-lock
-    ///    heuristic (Stage 6) — see `modules::keyboard`'s doc comment for
-    ///    why this is not folded into #5's listener: #5 deliberately
-    ///    drops every key's content before it reaches `reveal::Message`,
-    ///    and the caps heuristic needs exactly the content #5 throws away.
+    /// 6. The keyboard-layout event stream.
+    /// 7. A **second**, independent key listener for the caps-lock heuristic —
+    ///    see `modules::keyboard`'s doc comment for why this is not folded
+    ///    into #5's listener: #5 deliberately drops every key's content before
+    ///    it reaches `reveal::Message`, and the caps heuristic needs exactly
+    ///    the content #5 throws away.
     fn subscription(&self) -> iced::Subscription<Message> {
         let warmup = if self.wallpaper_warmup > 0 {
             iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperWarmed)
@@ -738,21 +704,20 @@ impl Greeter {
     }
 }
 
-/// **Stage 7.** Builds and writes the `Effect::Start` record: `state.toml`'s
-/// `last-user`, `last-session` and `last-session-started-at`. Pulled out of
-/// [`Greeter::apply`]'s `Effect::Start` arm into its own free function so
-/// this stage's "the state file is written, with the right fields" claim
-/// has a direct unit test to sit on — the same reasoning `modules::session`'s
-/// pure helpers get their own tests rather than only being exercised
-/// through `Reveal`.
+/// Builds and writes the `Effect::Start` record: `state.toml`'s `last-user`,
+/// `last-session` and `last-session-started-at`. Pulled out of
+/// [`Greeter::apply`]'s `Effect::Start` arm into its own free function so the
+/// "state file is written, with the right fields" claim has a direct unit test
+/// to sit on — the same reasoning `modules::session`'s pure helpers get their
+/// own tests rather than only being exercised through `Reveal`.
 ///
-/// The *ordering* claim ("written before the handoff") is not re-tested
-/// here — reading `Greeter::apply`'s `Effect::Start` arm shows this call
-/// sits textually before `self.converse(..)`, and there is no `await`
-/// between them for a scheduler to reorder — so it is verified by code
-/// reading and by the nested-niri run (this stage's handoff), the same way
-/// `Effect::Exit`'s single-producer claim leans on `modules::reveal`'s own
-/// test plus `main.rs`'s single consuming arm, not a `main.rs`-level test.
+/// The *ordering* claim ("written before the handoff") is not re-tested here —
+/// reading `Greeter::apply`'s `Effect::Start` arm shows this call sits
+/// textually before `self.converse(..)`, and there is no `await` between them
+/// for a scheduler to reorder — so it is verified by code reading and by a
+/// nested-niri run, the same way `Effect::Exit`'s single-producer claim leans
+/// on `modules::reveal`'s own test plus `main.rs`'s single consuming arm, not
+/// a `main.rs`-level test.
 fn record_start(
     state_dir: &Path,
     username: &str,
@@ -841,7 +806,7 @@ impl std::fmt::Debug for Message {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would

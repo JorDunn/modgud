@@ -2,12 +2,8 @@
 //! saola-panel's `modules/` pattern (a state struct, `view(&Theme) ->
 //! Element`, a `subscription()` where a module needs to tick).
 //!
-//! `clock` and `battery` landed in Stage 3, `users` in Stage 4, and
-//! `focus` + `reveal` (the reveal state machine — see PLAN.md's "Reveal
-//! state machine" section, binding) in Stage 5. `power` and `keyboard`
-//! land in Stage 6, and `session` (session selection and the
-//! "Starting niri…" handoff) in Stage 7 — the last member of PLAN.md's
-//! module map.
+//! `docs/ARCHITECTURE.md` has the module map, and the rules for `reveal` under
+//! "Reveal state machine" (binding).
 
 pub mod battery;
 pub mod clock;

@@ -38,9 +38,13 @@ use greetd_ipc::{AuthMessageType, ErrorType, Request, Response};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::UnboundedSender;
 
-/// greetd's own wording for a request that arrives with no session under
+/// What this server answers when a request arrives with no session under
 /// configuration — after an `auth_error`, after a `cancel_session`, or once
 /// authentication has already succeeded.
+///
+/// The real greetd differs after an error: it keeps holding the failed
+/// session, and refuses a new `create_session` until it gets a
+/// `cancel_session`. This server does not copy that yet (issue #15).
 const NO_SESSION: &str = "no active session";
 
 /// What `password-wrong` always answers, and what `password-ok` answers when
@@ -58,9 +62,9 @@ pub enum Scenario {
     /// Secret prompt, then success if the answer matches `--password`, and
     /// an `auth_error` if it does not. The everyday development scenario.
     PasswordOk,
-    /// Secret prompt, then `auth_error` no matter what was typed. greetd
-    /// destroys the session on `auth_error`, so the greeter must issue a
-    /// fresh `create_session` before it can try again.
+    /// Secret prompt, then `auth_error` no matter what was typed. This
+    /// server then drops the session, so a fresh `create_session` starts
+    /// over. The real greetd wants a `cancel_session` first (issue #15).
     PasswordWrong,
     /// The PAM "your password has expired" chain: prompt, info, then three
     /// more secret prompts, then success.
@@ -128,9 +132,9 @@ pub enum Reply {
     Prompt { secret: bool, text: String },
     /// `auth_message` of type `info`.
     Info(String),
-    /// `error_type: auth_error`. Ends the session.
+    /// `error_type: auth_error`. Ends this server's session.
     AuthError(String),
-    /// `error_type: error`. Ends the session.
+    /// `error_type: error`. Ends this server's session.
     Error(String),
     /// `success`.
     Success,
@@ -311,7 +315,7 @@ fn parse_millis(value: &str) -> Result<Duration, String> {
 /// Whether `path` looks like the *real* greetd's socket.
 ///
 /// greetd names its socket `/run/greetd.sock` or `/run/greetd-<pid>.sock`
-/// (PLAN.md's verified environment facts). Binding over it, or serving a
+/// (`docs/ARCHITECTURE.md`, "Environment"). Binding over it, or serving a
 /// scripted "authentication succeeded" on it, is the worst mistake available
 /// in this repo, so `fake-greetd` refuses outright.
 ///
@@ -432,7 +436,8 @@ impl Session {
     }
 
     /// `create_session` always starts over, even mid-conversation — which is
-    /// exactly what the greeter does after an `auth_error`.
+    /// what the greeter relies on after an `auth_error`. The real greetd
+    /// refuses it while it still holds a session (issue #15).
     fn restart(&mut self) {
         self.next = 0;
         self.active = true;
@@ -518,7 +523,7 @@ fn error_kind(err: &greetd_ipc::codec::Error) -> &'static str {
 #[cfg(test)]
 pub mod testing {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -581,7 +586,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and Stage 5's verify command enforces that with
+    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
     // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
     // A test is not a runtime path: a failed `expect` here is how a test
     // reports a broken fixture, and rewriting each one as a match would
@@ -809,7 +814,8 @@ mod tests {
             }
         ));
 
-        // The session is gone: answering again is an error, not another prompt.
+        // This server dropped the session: answering again is an error, not
+        // another prompt.
         let orphan = exchange(
             &mut client,
             Request::PostAuthMessageResponse {
