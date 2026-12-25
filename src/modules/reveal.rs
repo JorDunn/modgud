@@ -4455,6 +4455,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reply_that_overtakes_the_cleanup_cancels_reply_is_still_acted_on() {
+        // greetd answers in order, but iced runs each request as its own task
+        // and can deliver two replies the other way round. Only the id says
+        // which of them belongs to the cancel.
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        drive_to(&mut harness, State::Delaying).await;
+        let cleanup = harness.reveal.newest_request;
+        harness.advance(Duration::from_secs(2));
+        let effect = harness
+            .reveal
+            .update(Message::FailureDelayElapsed, harness.now);
+        assert!(matches!(effect, Effect::CreateSession(..)), "{effect:?}");
+
+        let prompt = harness.reply(Step::Prompt {
+            secret: true,
+            text: "Password:".to_string(),
+        });
+        let effect = harness.reveal.update(prompt, harness.now);
+        assert!(matches!(effect, Effect::Focus(_)), "{effect:?}");
+        assert_eq!(harness.reveal.state, State::Prompting);
+
+        let late = Message::Step(cleanup, Step::Unavailable("gone".to_string()));
+        let effect = harness.reveal.update(late, harness.now);
+        assert!(matches!(effect, Effect::None), "{effect:?}");
+        assert_eq!(harness.reveal.state, State::Prompting);
+        assert_eq!(harness.reveal.message_line(), None);
+    }
+
+    #[tokio::test]
     async fn a_cancel_goes_out_for_every_error_reply_and_never_for_a_started_session() {
         for state in [State::Creating, State::Authenticating, State::Starting] {
             for username_field in [false, true] {
