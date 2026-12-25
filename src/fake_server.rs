@@ -1,10 +1,10 @@
 //! A scripted greetd server, for development and for this crate's tests.
 //!
-//! The real greetd is never touched by an agent session or by `cargo test`
-//! (CLAUDE.md's nested-niri rule): everything that needs a greetd on the
-//! other end of `$GREETD_SOCK` talks to this instead. It speaks the genuine
-//! wire protocol through `greetd_ipc`, so `greetd::GreetdBackend` is
-//! exercised for real — this is a fake *server*, not a mocked client.
+//! The real greetd is never touched by an agent session on the host, or by
+//! `cargo test` (CLAUDE.md's nested-niri rule): everything there that needs a
+//! greetd on the other end of `$GREETD_SOCK` talks to this instead. It speaks
+//! the genuine wire protocol through `greetd_ipc`, so `greetd::GreetdBackend`
+//! is exercised for real — this is a fake *server*, not a mocked client.
 //!
 //! # Where this module is compiled
 //!
