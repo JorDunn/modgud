@@ -15,14 +15,15 @@
 //!
 //! **`interactive = false` on every call** (binding): the greeter has no
 //! desktop session of its own for logind to pop a polkit authentication dialog
-//! into, so an interactive request would just hang. Authorization instead
-//! comes from `contrib/polkit/50-midgard-greeter.rules`, which grants the
-//! `greeter` user these three actions outright. **That rule is never installed
-//! by this crate** (`CLAUDE.md`'s sudo rule) and is therefore unverified by
-//! anything in this repository — nested-niri testing runs as Jordan, not
-//! `greeter`, so a call that succeeds there proves nothing about polkit's
-//! real-greeter behavior. The real login test covers it
-//! (<https://github.com/JorDunn/modgud/issues/7>).
+//! into, so an interactive request would just hang. logind allows these
+//! actions for the active greeter session without any rule of ours: in a
+//! virtual machine, with `contrib/polkit/50-midgard-greeter.rules` removed and
+//! the machine restarted, `pkcheck` allowed power-off, reboot, suspend and
+//! their `-multiple-sessions` forms, because the greeter's session was active
+//! and local (<https://github.com/JorDunn/modgud/issues/7>). The rule, which
+//! grants the `greeter` user the same actions outright, is still shipped.
+//! Nested-niri testing runs as Jordan, not `greeter`, so a call that succeeds
+//! there says nothing about the greeter's own authorization.
 //!
 //! # The two-step confirm
 //!

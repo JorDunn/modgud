@@ -1,24 +1,24 @@
 // Authorizes the `greeter` user to power off, reboot, and suspend the
 // machine without an interactive polkit prompt — the greeter has no
 // desktop session for such a prompt to appear in, so `modules::power::
-// execute` (modgud) always calls logind with `interactive = false`;
-// without this rule those calls are refused outright.
+// execute` (modgud) always calls logind with `interactive = false`.
+//
+// logind allows these actions for the active greeter session without this
+// rule. In a virtual machine, with the rule removed and the machine
+// restarted, `pkcheck` allowed power-off, reboot, suspend and their
+// `-multiple-sessions` forms, because the greeter's session was active and
+// local (https://github.com/JorDunn/modgud/issues/7).
 //
 // The `-multiple-sessions` variants cover the case where another session
 // (a stuck one, a leftover from a crashed login) is still logged in when
 // the greeter's own power buttons are used — logind asks the "multiple
 // sessions" question separately from the plain one.
 //
-// NEVER installed by any agent working in this repository (CLAUDE.md's
-// sudo rule). Jordan installs it by hand:
+// NEVER installed on the host by any agent working in this repository
+// (CLAUDE.md's sudo rule). Jordan installs it by hand:
 //
 //   sudo install -Dm644 contrib/polkit/50-midgard-greeter.rules \
 //     /etc/polkit-1/rules.d/50-midgard-greeter.rules
-//
-// Nested-niri dev/test runs exercise `modules::power::execute` as Jordan,
-// not `greeter`, so this rule's real behaviour is unverified until the
-// real login test (https://github.com/JorDunn/modgud/issues/7) runs it as
-// the `greeter` user.
 polkit.addRule(function (action, subject) {
     var actions = [
         "org.freedesktop.login1.power-off",
