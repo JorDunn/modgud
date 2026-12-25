@@ -133,7 +133,7 @@ use greetd::GreetdBackend;
 use modules::battery::Battery;
 use modules::clock::Clock;
 use modules::keyboard::Keyboard;
-use modules::reveal::{Effect, Reveal};
+use modules::reveal::{Effect, RequestId, Reveal};
 use modules::users::Roster;
 
 mod backend;
@@ -461,8 +461,8 @@ impl Greeter {
             // no keystrokes.
             Effect::Focus(id) => iced::widget::operation::focus(id),
 
-            Effect::CreateSession(username) => {
-                self.converse(move |backend| backend.create_session(username))
+            Effect::CreateSession(request, username) => {
+                self.converse(request, move |backend| backend.create_session(username))
             }
 
             // Never cancelled once started: a dropped `respond` future frees
@@ -470,11 +470,14 @@ impl Greeter {
             // `Task::perform` does not cancel, and nothing here does either —
             // a stale reply is dropped by the state machine, not by killing
             // the future.
-            Effect::Respond(response) => self.converse(move |backend| backend.respond(response)),
+            Effect::Respond(request, response) => {
+                self.converse(request, move |backend| backend.respond(response))
+            }
 
-            Effect::Cancel => self.converse(|backend| backend.cancel_session()),
+            Effect::Cancel(request) => self.converse(request, |backend| backend.cancel_session()),
 
             Effect::Start {
+                request,
                 username,
                 session_name,
                 cmd,
@@ -492,7 +495,7 @@ impl Greeter {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |since| since.as_secs());
                 let _ = record_start(&self.config.state_dir, &username, &session_name, now_unix);
-                self.converse(move |backend| backend.start_session(cmd, env))
+                self.converse(request, move |backend| backend.start_session(cmd, env))
             }
 
             // The two-step confirm's second click/Enter. Never routed through
@@ -535,24 +538,24 @@ impl Greeter {
     }
 
     /// Runs one greetd round trip and routes its reply back into the state
-    /// machine as `reveal::Message::Step`.
+    /// machine as `reveal::Message::Step`, together with `request`, the id the
+    /// effect came with. The machine uses it to drop a reply that comes too
+    /// late.
     ///
     /// With no connected backend — `$GREETD_SOCK` unset, or the connect
     /// task still in flight — the machine is told the same thing
     /// `greetd.rs` would have told it, so "no socket" and "socket died"
     /// take the identical path through the state machine instead of one of
     /// them silently doing nothing.
-    fn converse<F>(&self, call: F) -> Task<Message>
+    fn converse<F>(&self, request: RequestId, call: F) -> Task<Message>
     where
         F: FnOnce(&Arc<dyn Backend>) -> StepFuture,
     {
+        let answer = move |step| Message::Reveal(modules::reveal::Message::Step(request, step));
+
         match &self.backend {
-            Some(Ok(backend)) => Task::perform(call(backend), |step| {
-                Message::Reveal(modules::reveal::Message::Step(step))
-            }),
-            _ => Task::done(Message::Reveal(modules::reveal::Message::Step(
-                Step::Unavailable(greetd::NOT_CONNECTED.to_string()),
-            ))),
+            Some(Ok(backend)) => Task::perform(call(backend), answer),
+            _ => Task::done(answer(Step::Unavailable(greetd::NOT_CONNECTED.to_string()))),
         }
     }
 

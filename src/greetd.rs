@@ -13,9 +13,24 @@
 //! "exactly one request in flight" true. It also settles the race the reveal
 //! machine can produce — a 30 s idle timeout firing `cancel_session` while a
 //! `respond` is still waiting for PAM. The cancel does not jump the queue and
-//! does not corrupt the stream; it waits, sends, and gets its own reply. The
-//! reveal machine's `Cancelling` state is what discards the now-stale `Step`
-//! the `respond` produces.
+//! does not corrupt the stream; it waits, sends, and gets its own reply.
+//! Requests go out in the order in which the `Backend` methods were called
+//! ([`GreetdBackend::request`]).
+//!
+//! What the mutex does **not** know is whether the login that sent a request
+//! is still the one on screen. The reveal machine numbers its requests for
+//! that (`modules::reveal::RequestId`) and drops a reply that comes too late.
+//!
+//! # Why a slow greetd is waited for, not reconnected to
+//!
+//! In greetd 0.10.3 the session being configured belongs to greetd as a whole,
+//! not to the connection that created it (`Context` in its `context.rs`). A
+//! second connection would find the same session still held. While PAM is busy
+//! it would also just wait, because greetd keeps that session locked until PAM
+//! answers. Closing the old connection helps no more: greetd cancels nothing
+//! when a client hangs up, and cancels whatever it is configuring *by then*
+//! when it fails to write the old reply, which could be the next user's login.
+//! So the requests stay in order on one stream.
 //!
 //! # Why `Option<UnixStream>`
 //!
@@ -53,13 +68,16 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use greetd_ipc::codec::TokioCodec;
 use greetd_ipc::{AuthMessageType, ErrorType, Request, Response};
 use tokio::net::UnixStream;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use zeroize::Zeroize;
 
 use crate::backend::{Backend, Password, Step, StepFuture};
@@ -210,15 +228,12 @@ fn wipe(request: &mut Request) {
     }
 }
 
-/// Writes one request, reads one response, maps it — holding the mutex
-/// across the pair.
-async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) -> Step {
+/// Writes one request, reads one response, maps it. `socket` is what the
+/// mutex guards; the caller keeps it locked across the pair.
+async fn round_trip(socket: &mut Option<UnixStream>, mut request: Request) -> Step {
     let name = variant_name(&request);
 
-    // Held across the write *and* the read: see the module docs.
-    let mut guard = socket.lock().await;
-
-    let Some(stream) = guard.as_mut() else {
+    let Some(stream) = socket.as_mut() else {
         // L-1: this early return must wipe too — see `wipe`'s doc comment.
         wipe(&mut request);
         return Step::Unavailable(NOT_CONNECTED.to_string());
@@ -238,7 +253,7 @@ async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) ->
         eprintln!("greetd: {name} failed to send: {}", error_kind(&err));
         // The framing is no longer trustworthy — retire the stream so no
         // later reply can be paired with the wrong request.
-        *guard = None;
+        *socket = None;
         return Step::Unavailable(TRANSPORT_FAILED.to_string());
     }
 
@@ -246,7 +261,7 @@ async fn round_trip(socket: &Mutex<Option<UnixStream>>, mut request: Request) ->
         Ok(response) => map_response(response),
         Err(err) => {
             eprintln!("greetd: {name} got no reply: {}", error_kind(&err));
-            *guard = None;
+            *socket = None;
             Step::Unavailable(TRANSPORT_FAILED.to_string())
         }
     }
@@ -276,12 +291,36 @@ impl Backend for GreetdBackend {
 }
 
 impl GreetdBackend {
-    /// Hands back a future that performs one round trip. Nothing happens
+    /// Hands back a future that performs one round trip. Nothing is sent
     /// until it is polled — `Backend`'s methods are called from inside
     /// iced's synchronous `update` and must not block it.
+    ///
+    /// Its place in the queue for the socket is taken **now**, though.
+    /// tokio's mutex serves waiters in the order in which they were first
+    /// polled, and iced runs every request as its own task on a pool of
+    /// threads, where a later task can be polled first. A cancel that overtook
+    /// the `create_session` it is for would miss that session, and greetd
+    /// would keep it. So this function does the first poll itself, and the
+    /// order on the wire is the order of the calls.
     fn request(&self, request: Request) -> StepFuture {
-        let socket = Arc::clone(&self.socket);
-        Box::pin(async move { round_trip(&socket, request).await })
+        let mut lock: Pin<Box<dyn Future<Output = OwnedMutexGuard<_>> + Send>> =
+            Box::pin(Arc::clone(&self.socket).lock_owned());
+
+        // A waker is how a future asks to be polled again. This poll needs
+        // none (`noop`): it either gets the lock at once, or joins the queue.
+        // The `await` below polls again with the task's own waker, and finds
+        // the lock ready if it was granted in between.
+        let first_poll = lock.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+
+        Box::pin(async move {
+            let mut socket = match first_poll {
+                Poll::Ready(guard) => guard,
+                Poll::Pending => lock.await,
+            };
+            // `socket` is the lock guard, and lives until this block ends: it
+            // is held across the write *and* the read. See the module docs.
+            round_trip(&mut socket, request).await
+        })
     }
 }
 
@@ -560,6 +599,25 @@ mod tests {
         assert_eq!(cancelled, Step::Success);
     }
 
+    #[tokio::test]
+    async fn requests_reach_greetd_in_the_order_they_were_made_not_polled() {
+        // iced runs each request as its own task on a pool of threads, so a
+        // later one can be polled first. If the cancel overtook the answer
+        // here, greetd would get an answer to a session that is gone, and in
+        // the same way a cancel could miss the `create_session` it is for.
+        let (_server, backend) =
+            backend_for(fake_server::testing::instant(Scenario::PasswordOk)).await;
+        backend.create_session("jordan".to_string()).await;
+
+        let respond = backend.respond(password());
+        let cancel = backend.cancel_session();
+        // `join!` polls its arguments from first to last.
+        let (cancelled, responded) = tokio::join!(cancel, respond);
+
+        assert_eq!(responded, Step::Success, "the cancel overtook the answer");
+        assert_eq!(cancelled, Step::Success);
+    }
+
     // ---- Transport failure ------------------------------------------------
 
     #[tokio::test]
@@ -745,12 +803,11 @@ mod tests {
         // password-bearing request against a retired socket must still
         // resolve to `Step::Unavailable`, on the early-return path just
         // the same as the transport-error path.
-        let socket: Mutex<Option<UnixStream>> = Mutex::new(None);
         let request = Request::PostAuthMessageResponse {
             response: Some(PASSWORD.to_string()),
         };
 
-        let step = round_trip(&socket, request).await;
+        let step = round_trip(&mut None, request).await;
 
         assert_eq!(step, Step::Unavailable(NOT_CONNECTED.to_string()));
     }

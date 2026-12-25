@@ -158,6 +158,10 @@ pub type StepFuture = Pin<Box<dyn Future<Output = Step> + Send + 'static>>;
 /// keeps "exactly one request in flight" true even when the state machine
 /// fires a `cancel_session` while a `respond` is still awaiting its reply.
 ///
+/// Requests must reach greetd in the order in which these methods are
+/// called, whatever order the futures are polled in: a cancel has to follow
+/// the request it cancels.
+///
 /// `main.rs`'s `Greeter::boot` constructs an `Arc<dyn Backend>` from
 /// `GreetdBackend::connect`; `Greeter::converse` is the only place a method
 /// below is ever called, and it is reached only from a `reveal::Effect`.
@@ -172,8 +176,8 @@ pub trait Backend: Send + Sync + 'static {
     /// including errors.
     fn respond(&self, response: Option<Password>) -> StepFuture;
 
-    /// Abandon the session under configuration. Legal only before
-    /// `start_session`.
+    /// Abandon the session under configuration. After a `start_session` that
+    /// greetd accepted, it succeeds and does nothing.
     fn cancel_session(&self) -> StepFuture;
 
     /// Hand off: greetd runs `cmd` with `env` added to PAM's environment,

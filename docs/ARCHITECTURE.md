@@ -104,7 +104,13 @@ pub trait Backend: Send + Sync + 'static {
 -   `GreetdBackend` holds one `tokio::sync::Mutex<Option<UnixStream>>`. Each
     method writes one request and reads one response while holding the lock, so
     exactly one request is in flight. greetd's protocol has no message IDs;
-    order is the only thing that pairs a reply with its request.
+    order is the only thing that pairs a reply with its request. Other requests
+    wait, and go out in the order in which the methods were called, whatever
+    order iced polls their tasks in.
+-   Modgud never reconnects to get past a slow greetd. In greetd 0.10.3 the
+    session being configured belongs to greetd, not to the connection, and stays
+    locked while PAM works. A second connection would wait just the same, and
+    closing the first does not cancel its session.
 -   After a transport or codec error the stream is dropped, and every later call
     returns `Unavailable`. A stream with broken framing is never used again.
 -   After `auth_error` the session cannot continue, but greetd 0.10.3 keeps
@@ -116,8 +122,9 @@ pub trait Backend: Send + Sync + 'static {
     first. **Modgud does not send that cancel today.** See "Open risks".
 -   `Info` and `Error` ask nothing. The state machine shows the text and answers
     with `Respond(None)`.
--   The methods do no work until the future is polled. They are called from
-    iced's synchronous `update` and must not block it.
+-   The methods take a place in the queue for the socket at once, and do
+    nothing else until the future is polled. They are called from iced's
+    synchronous `update` and must not block it.
 
 ## App shape
 
@@ -131,8 +138,11 @@ sessions, the saved state and the power confirmation.
     creates an iced `Task`, and it takes the time as an argument so that every
     timeout can be tested without waiting.
 -   `Greeter::apply` is the only place that turns an `Effect` into work.
--   Every greetd reply comes back as `reveal::Message::Step`. A call made with
-    no connection gets `Step::Unavailable`, so the machine is always answered.
+-   Every greetd reply comes back as `reveal::Message::Step`, with the
+    `RequestId` of the request it answers. The id is part of the `Effect` that
+    asks for the request, so it cannot be mixed up with a newer one. A call made
+    with no connection gets `Step::Unavailable`, so the machine is always
+    answered.
 -   The power buttons and the keyboard state are drawn in every state. All other
     `Reveal` content is drawn only when awake.
 -   Two key listeners run side by side. The one that feeds `Reveal` drops the
@@ -162,7 +172,7 @@ Delaying ──delay over──▶ Creating, same user              (CreateSessi
 
 Creating, Prompting, Authenticating, Delaying
     ──Escape or 30 s idle──▶ Cancelling                   (Cancel)
-Cancelling ──last outstanding reply, or 5 s──▶ Idle
+Cancelling ──reply to the cancel, or 5 s──▶ Idle
 
 Starting ──Step::Success──▶ Exiting                       (Exit, process exit 0)
 Starting ──any other Step, or 30 s──▶ Selecting, text shown
@@ -178,15 +188,29 @@ Starting ──any other Step, or 30 s──▶ Selecting, text shown
     countdown. When it ends, Modgud sends `create_session` again for the same
     user, with no `cancel_session` first. greetd 0.10.3 refuses that request; see
     "Open risks".
--   **Unexpected replies.** A `Step` that arrives in `Idle` or `Selecting` is
-    ignored, with a warning that names the kind of reply and the state but never
-    the content. `Prompting` and `Delaying` do the same.
+-   **Late replies.** Only the reply to the newest request can change anything.
+    `update` drops a reply to an older one before any state sees it. A reply to
+    the newest request that arrives in `Idle`, `Selecting`, `Prompting` or
+    `Delaying` is ignored too. Both give a warning that names the kind of reply
+    and the state but never the content.
 -   **Cancelling.** A cancel does not stop the request before it; it adds a
-    second one. `in_flight` counts the replies still owed, and `Cancelling`
-    drops each reply and waits for the last one. An `Info` that arrives here is
-    dropped, not answered: the cancel is already queued.
+    second one. The reply to the first is stale by then and is dropped, so an
+    `Info` that arrives here is not answered. The reply to the cancel ends the
+    state.
+-   **A greetd that is slow or never answers.** The 5-second and 30-second
+    limits leave with replies still owed. The next login then waits behind them
+    and says "The login service is still busy with an earlier login. Please
+    wait." If greetd recovers, the waiting login goes on by itself. If not,
+    Escape and the idle limit still work, and so do the power buttons.
+-   **An abandoned login leaves nothing for the next user.** greetd may accept
+    the old password after the user has left. The cancel is already in the queue
+    ahead of the next `create_session`, so that session is gone before the next
+    login begins, and greetd refuses a `create_session` while it holds one.
 -   **No cancel after `start_session`.** A cancel reaches only a session that is
-    still being configured. If there is no session command to start,
+    still being configured; greetd accepts a later one, and it does nothing. So
+    a start that greetd accepts after the 30-second limit cannot be taken back:
+    greetd refuses new logins, ends the greeter about five seconds later, and
+    starts the session of the user who logged in. If there is no session command to start,
     the authenticated session is cancelled, not left behind.
 -   **State file.** Read once at boot. Written in one place, `record_start`,
     called from the `Effect::Start` arm before `start_session` is sent, through
@@ -204,10 +228,10 @@ Binding. A change that breaks one of these is a security defect.
     `iced::exit()` call. `exit_code` in `main.rs` returns 0 only when iced
     returned `Ok` and `HANDED_OFF` is set. Every other exit is non-zero. The
     flag is needed because iced returns `Ok` even when the Wayland connection
-    breaks. CI's `exit-guard` job counts the call sites. See "Open risks" for a
-    known gap.
-2.  **A reply is only ever used for the request it answers.** See "Open risks"
-    for a known gap.
+    breaks. CI's `exit-guard` job counts the call sites.
+2.  **A reply is only ever used for the request it answers.** Every request has
+    a `RequestId` that comes back with its reply, and `Reveal::update` drops
+    every reply but the one to the newest request.
 3.  **Passwords are zeroized.** The buffer is a `Password`, a
     `Zeroizing<String>`. It is moved out on submit and replaced with an empty
     one on every failure, cancel, new prompt and return to rest. The plain copy
@@ -239,15 +263,6 @@ Binding. A change that breaks one of these is a security defect.
 
 ## Open risks
 
--   **A late reply can be taken for a new one.** The 5-second limit in
-    `Cancelling` and the 30-second limit in `Starting` leave with replies still
-    owed, and only `Cancelling` checks `in_flight`. If the user then starts
-    another login, the old reply is read as its answer, against invariant 2.
-    After the 5-second limit, one order of events ends in exit 0 without a
-    started session, against invariant 1. After the 30-second limit, only a wrong
-    `Effect::Start` for the next user is proven, not a wrong exit. greetd still
-    refuses to start a session that is not authenticated.
-    [#14](https://github.com/JorDunn/modgud/issues/14) covers this.
 -   **A wrong password can block every later login.** greetd still holds the
     failed session, so it refuses the `create_session` that follows the failure
     delay. The machine returns to `Selecting`, where nothing sends a cancel, and
