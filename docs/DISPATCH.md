@@ -61,8 +61,8 @@ cannot proceed without it. The two house categories below park in every
 repo whatever this list says; they are written here so the list is
 complete. -->
 
--   action: anything that needs root, or that touches the real greetd, `/etc`, `/usr` or `/var/lib`;
--   action: the login test against the real greetd;
+-   action: anything that needs root, or that touches the real greetd, `/etc`, `/usr` or `/var/lib`, outside a throwaway VM (`CLAUDE.md` says what counts as one);
+-   action: the login test on a real machine;
 -   action: any change to the exit-code rule or a new `dev-*` cargo feature;
 -   action: recurring automation (CI workflows, cron jobs, hooks, scheduled tasks);
 -   action: outward-facing actions beyond the task's own branch and PR (releases, publishing, messages, production changes).
@@ -80,8 +80,8 @@ slot as usual.
 ### Live checks
 
 Live checks of the interface run only in a nested niri with `GREETD_SOCK`
-pointed at the in-repo `fake-greetd` server, never against the real greetd.
-`CLAUDE.md` has the rule in full.
+pointed at the in-repo `fake-greetd` server, or in a throwaway VM, where the
+real greetd may be used. `CLAUDE.md` has both rules in full.
 
 ## Sibling repos
 
