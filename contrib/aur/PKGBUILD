@@ -7,7 +7,7 @@
 # attaches the finished PKGBUILD to the release as an asset. (Not pushed to
 # the AUR — deliberately, for now.)
 
-pkgname=midgard-greeter
+pkgname=modgud
 pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Modgud, the greetd greeter for the Midgard desktop environment (niri, greetd IPC)'
@@ -33,11 +33,10 @@ makedepends=('cargo' 'git')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgname-v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
-# GitHub archives of tag midgard-greeter-vX.Y.Z unpack to
-# modgud-midgard-greeter-vX.Y.Z (repo name + full tag; the leading-"v"
-# strip GitHub applies to v-prefixed tags doesn't fire here). The repo name is
-# the last part of $url; it differs from $pkgname.
-_srcdir="${url##*/}-$pkgname-v$pkgver"
+# GitHub archives of tag modgud-vX.Y.Z unpack to
+# modgud-modgud-vX.Y.Z (repo name + full tag; the leading-"v"
+# strip GitHub applies to v-prefixed tags doesn't fire here).
+_srcdir="$pkgname-$pkgname-v$pkgver"
 
 prepare() {
   cd "$_srcdir"
@@ -66,6 +65,8 @@ check() {
 package() {
   cd "$_srcdir"
   install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  # The alias: a relative link, so it resolves inside $pkgdir too.
+  ln -s "$pkgname" "$pkgdir/usr/bin/midgard-greeter"
 
   # State directory (0750 greeter:greeter) — created by systemd-tmpfiles at
   # boot, not by this package's own file list.

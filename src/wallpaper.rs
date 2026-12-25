@@ -109,7 +109,7 @@ pub fn load(path: &Path, state_dir: &Path) -> Option<Handle> {
         Ok(metadata) => metadata,
         Err(err) => {
             eprintln!(
-                "midgard-greeter: wallpaper {} is not readable ({err}) — falling back to ink",
+                "modgud: wallpaper {} is not readable ({err}) — falling back to ink",
                 path.display()
             );
             return None;
@@ -132,7 +132,7 @@ pub fn load(path: &Path, state_dir: &Path) -> Option<Handle> {
         Ok(bytes) => bytes,
         Err(err) => {
             eprintln!(
-                "midgard-greeter: wallpaper {} is not readable ({err}) — falling back to ink",
+                "modgud: wallpaper {} is not readable ({err}) — falling back to ink",
                 path.display()
             );
             return None;
@@ -141,7 +141,7 @@ pub fn load(path: &Path, state_dir: &Path) -> Option<Handle> {
 
     let Some(image) = image::load_from_memory(&bytes).ok() else {
         eprintln!(
-            "midgard-greeter: wallpaper {} could not be decoded as an image — falling back to ink",
+            "modgud: wallpaper {} could not be decoded as an image — falling back to ink",
             path.display()
         );
         return None;
@@ -151,7 +151,7 @@ pub fn load(path: &Path, state_dir: &Path) -> Option<Handle> {
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
         eprintln!(
-            "midgard-greeter: wallpaper {} decoded to an empty image — falling back to ink",
+            "modgud: wallpaper {} decoded to an empty image — falling back to ink",
             path.display()
         );
         return None;
@@ -319,7 +319,7 @@ mod tests {
         // test would be exactly the kind of cross-test race this crate's
         // tests otherwise avoid (see `fake_server`'s per-test socket paths).
         let state_dir = std::env::temp_dir().join(format!(
-            "midgard-greeter-test-wallpaper-valid-{}",
+            "modgud-test-wallpaper-valid-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -336,7 +336,7 @@ mod tests {
     fn missing_file_falls_back_to_none() {
         let dir = std::env::temp_dir();
         let path = dir.join(format!(
-            "midgard-greeter-test-wallpaper-missing-{}.png",
+            "modgud-test-wallpaper-missing-{}.png",
             std::process::id()
         ));
         std::fs::remove_file(&path).ok();
@@ -352,7 +352,7 @@ mod tests {
     fn undecodable_file_falls_back_to_none() {
         let dir = std::env::temp_dir();
         let path = dir.join(format!(
-            "midgard-greeter-test-wallpaper-garbage-{}.png",
+            "modgud-test-wallpaper-garbage-{}.png",
             std::process::id()
         ));
         std::fs::write(&path, b"not an image").unwrap();
@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn a_repeated_load_round_trips_through_the_cache_directory() {
         let state_dir = std::env::temp_dir().join(format!(
-            "midgard-greeter-test-wallpaper-cache-{}",
+            "modgud-test-wallpaper-cache-{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&state_dir).unwrap();
@@ -463,12 +463,12 @@ mod tests {
     #[test]
     fn an_unwritable_state_dir_still_loads_the_wallpaper() {
         let missing_state_dir = std::env::temp_dir().join(format!(
-            "midgard-greeter-test-missing-state-dir-{}",
+            "modgud-test-missing-state-dir-{}",
             std::process::id()
         ));
         std::fs::remove_dir_all(&missing_state_dir).ok();
         let wallpaper_path = std::env::temp_dir().join(format!(
-            "midgard-greeter-test-wallpaper-source-{}.png",
+            "modgud-test-wallpaper-source-{}.png",
             std::process::id()
         ));
         std::fs::write(&wallpaper_path, tiny_png_bytes()).unwrap();

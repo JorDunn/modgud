@@ -2,7 +2,8 @@
 
 Modgud is the greetd greeter for Midgard, a desktop environment
 written in Rust for the niri compositor. Modgud draws the login
-screen. Its command and package name is `midgard-greeter`.
+screen. Its command and package name is `modgud`; `midgard-greeter` is
+an alias for the command.
 
 The login screen looks like the Midgard lock screen. The login screen shows
 a wallpaper, a clock, and a date. Below those three, the login screen
@@ -112,7 +113,8 @@ cargo build --release
 Put the binary where greetd's config, below, expects to find it.
 
 ```bash
-sudo install -Dm755 target/release/midgard-greeter /usr/local/bin/midgard-greeter
+sudo install -Dm755 target/release/modgud /usr/local/bin/modgud
+sudo ln -sfn modgud /usr/local/bin/midgard-greeter
 # Done.
 ```
 
@@ -127,7 +129,7 @@ sudo systemd-tmpfiles --create
 
 This rule lets `greeter` shut down, reboot, and suspend the machine. No
 interactive prompt is needed. This rule gives this control to the
-`greeter` user itself, not only to the `midgard-greeter` program. Every
+`greeter` user itself, not only to the `modgud` program. Every
 other program that runs as `greeter` gets the same control. On a
 default install, no other program runs as `greeter`.
 

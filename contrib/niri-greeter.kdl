@@ -5,7 +5,7 @@
 // throwaway config for nested-niri dev testing (see CLAUDE.md's
 // nested-niri rule) — the same spawn commands work against a fake greetd.
 
-spawn-at-startup "sh" "-c" "midgard-greeter; niri msg action quit --skip-confirmation"
+spawn-at-startup "sh" "-c" "modgud; niri msg action quit --skip-confirmation"
 
 // Idle timeout: power off the monitors after 5 minutes at the greeter with
 // no input. niri's own `power-off-monitors` action, not a screen locker —

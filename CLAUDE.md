@@ -1,4 +1,4 @@
-# Modgud (`midgard-greeter`) — agent instructions
+# Modgud — agent instructions
 
 A greetd frontend for Midgard, a Linux desktop environment built in Rust. Closest
 sibling and convention source: [saola-lockscreen](https://github.com/JorDunn/saola-lockscreen)
@@ -9,6 +9,9 @@ run as the greetd session compositor (`niri -c /etc/greetd/niri-greeter.kdl`), n
 `ext-session-lock-v1` — this crate is a plain fullscreened window, not a locker.
 Stack: stable iced 0.14, `greetd_ipc` (greetd's own IPC protocol; no PAM — greetd owns
 that).
+
+The crate, command and package are `modgud`; the package also installs
+`midgard-greeter` as an alias for the command.
 
 The design source of truth is `~/Developer/saola-theme/design/SAOLA-STYLE-GUIDE.md`
 (copied into this repo at `docs/SAOLA-STYLE-GUIDE.md`), §7 "Greeter" especially:

@@ -1,5 +1,5 @@
 [package]
-name = "midgard-greeter"
+name = "modgud"
 version = "0.1.0-dev"
 edition = "2021"
 license = "MIT OR Apache-2.0"

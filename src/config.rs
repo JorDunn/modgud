@@ -202,7 +202,7 @@ impl GreeterConfig {
             Ok(config) => config,
             Err(err) => {
                 eprintln!(
-                    "midgard-greeter: {} is not valid TOML ({err}) — using defaults",
+                    "modgud: {} is not valid TOML ({err}) — using defaults",
                     path.display()
                 );
                 Self::default()
@@ -265,7 +265,7 @@ fn warn_if_stale_kdl_sibling(toml_path: &Path) -> bool {
         return false;
     }
     eprintln!(
-        "midgard-greeter: found {} but no {} — the config format moved to TOML and \
+        "modgud: found {} but no {} — the config format moved to TOML and \
          greeter.kdl is no longer read; copy its knobs into {} using the hyphenated \
          key names, or delete it to stop seeing this hint — using defaults for now",
         kdl_path.display(),
@@ -309,7 +309,7 @@ fn read_str<'a>(table: &'a Table, name: &str) -> Option<&'a str> {
 fn read_session_command(table: &Table) -> Option<String> {
     let value = read_str(table, "session-command")?;
     if value.trim().is_empty() {
-        eprintln!("midgard-greeter: greeter.toml: session-command is empty — using the default");
+        eprintln!("modgud: greeter.toml: session-command is empty — using the default");
         return None;
     }
     Some(value.to_string())
@@ -323,7 +323,7 @@ fn read_bool(table: &Table, name: &str) -> Option<bool> {
     match value.as_bool() {
         Some(b) => Some(b),
         None => {
-            eprintln!("midgard-greeter: greeter.toml: {name} {value} is not a boolean — ignored");
+            eprintln!("modgud: greeter.toml: {name} {value} is not a boolean — ignored");
             None
         }
     }
@@ -339,7 +339,7 @@ fn read_unsigned(table: &Table, name: &str) -> Option<u64> {
         Some(n) => Some(n),
         None => {
             eprintln!(
-                "midgard-greeter: greeter.toml: {name} {value} is not a non-negative whole number — ignored"
+                "modgud: greeter.toml: {name} {value} is not a non-negative whole number — ignored"
             );
             None
         }
@@ -358,7 +358,7 @@ fn read_unsigned(table: &Table, name: &str) -> Option<u64> {
 fn read_hide_users(table: &Table) -> Option<Vec<String>> {
     let value = table.get("hide-users")?;
     let Some(array) = value.as_array() else {
-        eprintln!("midgard-greeter: greeter.toml: hide-users {value} is not an array — ignored");
+        eprintln!("modgud: greeter.toml: hide-users {value} is not an array — ignored");
         return None;
     };
     Some(
@@ -566,10 +566,7 @@ mod tests {
     #[test]
     fn garbage_file_falls_back_to_defaults() {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!(
-            "midgard-greeter-test-garbage-{}.toml",
-            std::process::id()
-        ));
+        let path = dir.join(format!("modgud-test-garbage-{}.toml", std::process::id()));
         std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
 
         let config = GreeterConfig::load_from(&path);
@@ -582,7 +579,7 @@ mod tests {
     /// error and not a panic.
     #[test]
     fn missing_file_falls_back_to_defaults() {
-        let path = std::env::temp_dir().join("midgard-greeter-test-definitely-missing.toml");
+        let path = std::env::temp_dir().join("modgud-test-definitely-missing.toml");
         std::fs::remove_file(&path).ok();
 
         let config = GreeterConfig::load_from(&path);
@@ -596,10 +593,8 @@ mod tests {
     /// can assert on without capturing stderr.
     #[test]
     fn a_stale_kdl_sibling_is_reported() {
-        let dir = std::env::temp_dir().join(format!(
-            "midgard-greeter-test-stale-kdl-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("modgud-test-stale-kdl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let toml_path = dir.join("greeter.toml");
         let kdl_path = dir.join("greeter.kdl");
@@ -617,10 +612,8 @@ mod tests {
     /// stay silent.
     #[test]
     fn no_stale_kdl_sibling_is_not_reported() {
-        let dir = std::env::temp_dir().join(format!(
-            "midgard-greeter-test-no-stale-kdl-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("modgud-test-no-stale-kdl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let toml_path = dir.join("greeter.toml");
 

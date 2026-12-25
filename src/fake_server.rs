@@ -537,7 +537,7 @@ pub mod testing {
     /// because `sun_path` is ~107 bytes.
     pub fn temp_socket_path() -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("midgard-greeter-{}-{n}.sock", std::process::id()))
+        std::env::temp_dir().join(format!("modgud-{}-{n}.sock", std::process::id()))
     }
 
     /// A running fake server. Aborts its task and removes its socket file

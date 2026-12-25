@@ -2097,24 +2097,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "midgard-greeter"
-version = "0.1.0-dev"
-dependencies = [
- "chrono",
- "greetd_ipc",
- "iced",
- "image",
- "libc",
- "niri-ipc",
- "saola-theme",
- "serde_json",
- "tokio",
- "toml",
- "zbus",
- "zeroize",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2143,6 +2125,24 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "modgud"
+version = "0.1.0-dev"
+dependencies = [
+ "chrono",
+ "greetd_ipc",
+ "iced",
+ "image",
+ "libc",
+ "niri-ipc",
+ "saola-theme",
+ "serde_json",
+ "tokio",
+ "toml",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]

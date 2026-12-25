@@ -1,7 +1,7 @@
 // Authorizes the `greeter` user to power off, reboot, and suspend the
 // machine without an interactive polkit prompt — the greeter has no
 // desktop session for such a prompt to appear in, so `modules::power::
-// execute` (midgard-greeter) always calls logind with `interactive = false`;
+// execute` (modgud) always calls logind with `interactive = false`;
 // without this rule those calls are refused outright.
 //
 // The `-multiple-sessions` variants cover the case where another session

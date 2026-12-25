@@ -1,4 +1,4 @@
-name: midgard-greeter
+name: modgud
 # Technical Names — product, protocol, tool, and format names; CLI verbs,
 # subcommands, and flags; config-file keys; file paths; and other domain
 # nouns this project's docs use as fixed technical vocabulary rather than
@@ -8,7 +8,7 @@ name: midgard-greeter
 technical_nouns:
   - word: midgard
     approved_meaning: The Midgard desktop environment and its project family name.
-  - word: midgard-greeter
+  - word: modgud
     approved_meaning: This project, Modgud — the greetd greeter for the Midgard desktop environment.
   - word: saola-lockscreen
     approved_meaning: The Midgard session locker, the closest sibling project to this one.
@@ -43,7 +43,7 @@ technical_nouns:
   - word: KDL
     approved_meaning: The config-file language niri's own config file uses.
   - word: TOML
-    approved_meaning: The TOML config-file language midgard-greeter uses.
+    approved_meaning: The TOML config-file language modgud uses.
   - word: mit
     approved_meaning: The MIT software license.
   - word: apache
@@ -481,7 +481,7 @@ technical_nouns:
   - word: repository
     approved_meaning: This project's own body of code and documents, tracked in git.
   - word: rest
-    approved_meaning: The state midgard-greeter is in with no tiles shown.
+    approved_meaning: The state modgud is in with no tiles shown.
   - word: restart
     approved_meaning: To stop a running program and start it again.
   - word: restore
