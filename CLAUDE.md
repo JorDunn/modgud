@@ -104,25 +104,50 @@ compile rather than shipping a bypass.
 ## The sudo rule (binding)
 
 **No agent working in this repo ever runs `sudo`, or any command that needs
-root.** System-level files (greetd's config, the niri config it launches, polkit rules,
-tmpfiles.d) are written under `contrib/` in this repo and never installed directly. When
-such a file is ready, print the exact `install`/`cp` command for Jordan to run and
+root.** The one exception is inside a throwaway VM, under its own rule below.
+System-level files (greetd's config, the niri config it launches, polkit rules,
+tmpfiles.d) are written under `contrib/` in this repo and never installed on the host.
+When such a file is ready, print the exact `install`/`cp` command for Jordan to run and
 verify himself, e.g.:
 
 ```bash
 sudo install -Dm644 contrib/greetd/config.toml.example /etc/greetd/config.toml
 ```
 
-Never touch `/etc`, `/usr`, or `/var/lib` directly from an agent session.
+Never touch the host's `/etc`, `/usr`, or `/var/lib` from an agent session.
 
 ## The nested-niri testing rule (binding)
 
 This crate's whole job is running as the compositor a real login goes through.
-**Live UI testing happens only inside a nested niri instance** — `niri -c
+**On the host, live UI testing happens only inside a nested niri instance** — `niri -c
 ./contrib/niri-greeter.kdl` (never `--session`, never pointed at the real greetd socket)
-with `GREETD_SOCK` pointed at the in-repo `fake-greetd` server. The real greetd is
-touched only by Jordan; the security review that had to come first is done
-(`docs/REVIEW-v0.1.md`).
+with `GREETD_SOCK` pointed at the in-repo `fake-greetd` server. The real greetd on
+a real machine is touched only by Jordan; the security review that had to come first is
+done (`docs/REVIEW-v0.1.md`).
+
+## The throwaway VM rule (binding)
+
+**An agent may use root and the real greetd inside a throwaway virtual machine, and
+nowhere else.** The rules for Jordan's own machine do not change.
+
+A VM counts as throwaway only when all of these are true:
+
+- An agent created it for testing, and nothing in it is needed afterwards.
+- It runs under the normal user account. Starting it needs no `sudo` on the host.
+- It shares no host folder, device or credential. Its accounts, passwords and SSH keys
+  are made up for the test.
+- Its network ports are open on `127.0.0.1` only.
+
+When you use one:
+
+- Run root commands over SSH, and check inside the guest that it is the guest first
+  (`systemd-detect-virt` and the host name). This matters most for `systemctl suspend`,
+  `reboot` and `poweroff`.
+- Type into it and take screenshots through QEMU's own control socket. Never use a tool
+  that types into the host's desktop.
+- Boot from a copy-on-write disk. Never write to a base image that another session uses.
+- Say in the result that the test ran in a VM. A VM does not prove real graphics
+  hardware, several monitors, a fingerprint reader or a real machine's login settings.
 
 ## Other binding rules
 

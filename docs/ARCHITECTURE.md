@@ -278,10 +278,11 @@ Binding. A change that breaks one of these is a security defect.
 -   **A huge `failure-delay` can panic.** The value has no upper limit, and
     adding the delay to the clock after a wrong password can overflow. Only root
     can set it. [#12](https://github.com/JorDunn/modgud/issues/12) covers this.
--   **No login through the real greetd is on record**, nor any use of the polkit
-    rule as the `greeter` user: a nested niri runs as the developer. What this
-    file says about greetd 0.10.3 comes from reading its source.
-    [#7](https://github.com/JorDunn/modgud/issues/7) covers both.
+-   **No login on a real machine is on record.** Logins, the power buttons and
+    suspend passed in a virtual machine with the real greetd 0.10.3; the results
+    are on [#7](https://github.com/JorDunn/modgud/issues/7). The polkit rule is
+    not proven to be needed: logind allowed the same actions without it, because
+    the greeter is the active local session.
 -   **Nothing installs a default wallpaper.** The lock screen must also be
     pointed at the same image for the two screens to match.
 -   **AccountsService is not running on the development machine**, so only the
