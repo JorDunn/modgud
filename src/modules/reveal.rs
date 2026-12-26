@@ -1515,7 +1515,6 @@ impl Reveal {
 
     /// The idle check for states with no session to cancel.
     fn check_idle(&mut self, now: Instant) -> Effect {
-        self.expire_rejection(now);
         if now.duration_since(self.last_activity) >= self.timeout {
             self.return_to_idle();
         }
