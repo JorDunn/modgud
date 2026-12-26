@@ -605,7 +605,7 @@ pub struct Reveal {
     /// The power cluster's own message line: the D-Bus failure from the last
     /// attempted action. Kept **separate** from
     /// [`Self::message`] rather than literally reusing that field, because
-    /// [`Self::power_view`] renders regardless of [`Self::is_awake`] and
+    /// [`Self::power_error_view`] is drawn regardless of [`Self::is_awake`] and
     /// [`Self::view`] (which owns `message`) does not — see this module's doc
     /// comment. The caps-lock indicator has the identical trap.
     power_error: Option<String>,
@@ -1739,8 +1739,8 @@ impl Reveal {
     /// see this module's doc comment, "The power cluster ignores this
     /// machine's own state". Each button's label (style guide §8,
     /// "Bare-icon menu") shows either its plain name (hovered/focused) or
-    /// [`PowerAction::confirm_copy`] (armed); a D-Bus failure from the last
-    /// attempt renders below the row instead.
+    /// [`PowerAction::confirm_copy`] (armed). A D-Bus failure from the last
+    /// attempt is a separate widget, [`Self::power_error_view`].
     pub fn power_view(&self, t: &Theme) -> Element<'_, Message> {
         let mut cluster = row![].spacing(t.sizes.lock_stack_gap).align_y(Center);
 
@@ -1779,14 +1779,22 @@ impl Reveal {
             );
         }
 
-        let mut stack = column![cluster].align_x(Center).spacing(t.sizes.gap_tight);
-        if let Some(error) = &self.power_error {
-            stack = stack.push(
-                error_text(t, Chrome::Shell, error.as_str())
-                    .size(t.typography.role(TypeRole::Secondary).size),
-            );
-        }
-        stack.into()
+        cluster.into()
+    }
+
+    /// The D-Bus failure from the last power action, if there is one.
+    ///
+    /// Kept apart from [`Self::power_view`] so that `main.rs` can put it
+    /// under the whole cluster: inside the buttons' own widget, a long error
+    /// would widen that widget and push the buttons and the battery aside.
+    pub fn power_error_view(&self, t: &Theme) -> Option<Element<'_, Message>> {
+        let error = self.power_error.as_ref()?;
+        let line = error_text(t, Chrome::Shell, error.as_str())
+            .size(t.typography.role(TypeRole::Secondary).size)
+            .align_x(iced::alignment::Horizontal::Right)
+            // A D-Bus error name can be one word wider than the window.
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+        Some(line.into())
     }
 
     /// The §7 tile strip: every listed account, then "Not listed?".

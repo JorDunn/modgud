@@ -97,6 +97,16 @@ pub struct Battery {
 }
 
 impl Battery {
+    /// A reading for the tests that draw the screens, which have no UPower.
+    #[cfg(test)]
+    pub(crate) fn discharging(percentage: f64) -> Self {
+        Battery {
+            percentage,
+            charging: false,
+            present: true,
+        }
+    }
+
     /// Renders the leveled battery glyph plus its `NN%` label, or nothing
     /// at all when no battery is present (`Space::new()` with no size is a
     /// zero-area widget — the row simply closes up around it).

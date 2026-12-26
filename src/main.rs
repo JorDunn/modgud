@@ -50,7 +50,8 @@
 //! reveal machine is awake), the centred clock/date column (`modules::clock`)
 //! plus the reveal surface and the backend-error message when present, and the
 //! top-right cluster: the battery (`modules::battery`) and the power buttons
-//! (`Reveal::power_view`).
+//! (`Reveal::power_view`), with the power error (`Reveal::power_error_view`)
+//! under them.
 //!
 //! # Users and saved state
 //!
@@ -121,8 +122,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use iced::alignment::Horizontal::Right;
 use iced::widget::{column, container, image, row, stack, Space};
-use iced::{window, Center, ContentFit, Element, Fill, Task};
+use iced::{padding, window, Center, ContentFit, Element, Fill, Task};
 use midgard::style::container::{scrim, ScrimKind};
 use midgard::theme::TypeRole;
 use midgard::widget::text::error as error_text;
@@ -653,12 +655,27 @@ impl Greeter {
         // unconditionally — see that method's doc comment for why the power
         // buttons cannot wait for `is_awake()` the way the rest of
         // `self.reveal.view` does.
-        let cluster = row![
-            self.battery.view(&self.theme).map(Message::Battery),
+        //
+        // A power button holds its icon above an empty block kept for the
+        // caption, so the icon sits above the button's middle. The same
+        // space under the battery reading puts it on the icons' line.
+        let sizes = &self.theme.sizes;
+        let caption_room = sizes.gap_tight + sizes.grid_tile_label;
+        let battery = container(self.battery.view(&self.theme).map(Message::Battery))
+            .padding(padding::bottom(caption_room));
+        let buttons = row![
+            battery,
             self.reveal.power_view(&self.theme).map(Message::Reveal),
         ]
         .align_y(Center)
-        .spacing(self.theme.sizes.lock_stack_gap);
+        .spacing(sizes.lock_stack_gap);
+        // The power error goes under the buttons and takes what width it
+        // needs to the left. `align_x(Right)` keeps the buttons at the right
+        // edge however wide the error is.
+        let mut cluster = column![buttons].align_x(Right).spacing(sizes.gap_tight);
+        if let Some(error) = self.reveal.power_error_view(&self.theme) {
+            cluster = cluster.push(error.map(Message::Reveal));
+        }
         layers = layers.push(
             container(cluster)
                 .width(Fill)
