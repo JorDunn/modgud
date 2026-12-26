@@ -15,9 +15,10 @@ use std::time::Instant;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::{operation, Id, Operation, Tree};
 use iced::advanced::{clipboard, layout, Layout, Renderer as _, Shell};
+use iced::widget::text::LineHeight;
 use iced::{mouse, window, Color, Event, Font, Pixels, Rectangle, Size};
 use midgard::avatar::Avatar;
-use midgard::theme::{Color as ThemeColor, Mode};
+use midgard::theme::{Color as ThemeColor, Mode, TypeRole};
 use midgard::Theme;
 
 use crate::backend::{Password, Step};
@@ -604,5 +605,70 @@ fn a_power_error_moves_nothing_and_is_not_cut() {
                 }
             }
         }
+    }
+}
+
+// ---- The session pills -----------------------------------------------
+
+/// Names to put in the pills: a plain one, one with letters that go below the
+/// line, and a long one.
+const PILL_NAMES: [&str; 3] = ["Niri", "gypsy", "Plasma on Wayland with software rendering"];
+
+#[test]
+fn session_names_sit_in_the_middle_of_their_pills_and_are_not_cut() {
+    let room = Size::new(1238.0, 1457.0);
+    let now = Instant::now();
+    for theme in both_themes() {
+        let (mut greeter, _) = Greeter::boot();
+        greeter.theme = theme.clone();
+        greeter.reveal.set_users(roster());
+        greeter.reveal.set_sessions(PILL_NAMES.map(session).into());
+        greeter.reveal.update(Message::Woke, now);
+
+        let renderer = renderer("tiny-skia");
+        let mut view = greeter.view();
+        let mut tree = Tree::new(&view);
+        let limits = layout::Limits::new(Size::ZERO, room);
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let layout = Layout::new(&node);
+        let mut texts = Texts::default();
+        view.as_widget_mut()
+            .operate(&mut tree, layout, &renderer, &mut texts);
+
+        let mut pills = Vec::new();
+        boxes_of_height(layout, theme.sizes.list_row, &mut pills);
+        let size = theme.typography.role(TypeRole::Body).size;
+        let line = f32::from(LineHeight::default().to_absolute(Pixels(size)));
+
+        for name in PILL_NAMES {
+            let (_, text) = texts
+                .0
+                .iter()
+                .find(|(text, _)| text == name)
+                .expect("a pill for every session");
+            // The pill is the box as wide as its name and the padding on
+            // both sides; the row that holds all the pills is as tall.
+            let width = text.width + 2.0 * theme.sizes.popover_padding;
+            let pill = pills
+                .iter()
+                .find(|pill| close(pill.width, width) && pill.contains(text.center()))
+                .expect("the name is in a pill of the theme's row height");
+            let found = format!("{} {name}: {text:?} in {pill:?}", theme.id);
+            // One whole line: less is cut, more has wrapped.
+            assert!(close(text.height, line), "{found}");
+            assert!(close(text.center_y(), pill.center_y()), "{found}");
+            assert!(close(text.center_x(), pill.center_x()), "{found}");
+        }
+    }
+}
+
+/// The boxes in the layout that are `height` tall.
+fn boxes_of_height(layout: Layout<'_>, height: f32, found: &mut Vec<Rectangle>) {
+    let bounds = layout.bounds();
+    if close(bounds.height, height) {
+        found.push(bounds);
+    }
+    for child in layout.children() {
+        boxes_of_height(child, height, found);
     }
 }
