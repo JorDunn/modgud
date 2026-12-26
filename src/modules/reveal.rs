@@ -8,6 +8,7 @@
 //! Authenticating ──Step::Prompt──▶ Prompting              (expired chain, 2FA)
 //! Authenticating ──Step::Info/Error──▶ (auto-ack, stays)  Authenticating
 //! Authenticating ──Step::Failed──▶ Delaying ──delay elapsed──▶ Creating
+//! (failure-delay = 0) Delaying ──reply to the cancel, or a tick──▶ Creating
 //! {Creating,Authenticating,Starting} ──any other error──▶ Selecting
 //! {Creating,Authenticating} ──Step::Success──▶ Starting ──Step::Success──▶ Exiting
 //! {Creating,Prompting,Authenticating,Delaying} ──Escape/30 s idle──▶ Cancelling
@@ -23,7 +24,10 @@
 //! requests in the order in which they were asked for, so that cancel is always
 //! ahead of the next `create_session`, however soon the user acts.
 //!
-//! No state waits for the reply to such a cancel, and nothing depends on it.
+//! No state waits for the reply to such a cancel, and nothing depends on it,
+//! with one exception: with `failure-delay = 0` there is no countdown to sit
+//! out, so the reply is what moves `Delaying` on to the retry. Only the fact
+//! that greetd answered counts, not what it said.
 //! It may be an error, because the process behind the failed session has
 //! usually ended by then. greetd has let go of the session all the same.
 //!
@@ -224,6 +228,10 @@ const STARTING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shown when [`STARTING_TIMEOUT`] runs out with no reply.
 const STARTING_TIMEOUT_COPY: &str = "The login service did not respond. Try again.";
+
+/// The wrong-password line when `failure-delay` is 0, so there is no wait to
+/// name. With a delay it is [`countdown_copy`].
+const INCORRECT_PASSWORD_COPY: &str = "Incorrect password.";
 
 /// Shown while a new login waits behind requests of an earlier one that greetd
 /// has not answered. See [`Reveal::message_line`].
@@ -624,7 +632,8 @@ pub struct Reveal {
     newest_request: RequestId,
     /// The cancel that was sent because a login failed, until greetd answers
     /// it. [`Self::update`] takes its reply out before any state sees it, so
-    /// that an error in it cannot be read as news about the next login.
+    /// that an error in it cannot be read as news about the next login. With
+    /// no failure delay, its arrival also starts the retry.
     ///
     /// One is enough. A second one follows only after another login has failed,
     /// and greetd answers in order, so the first was answered before that. If
@@ -738,9 +747,13 @@ impl Reveal {
         if let Message::Step(request, step) = &message {
             self.in_flight = self.in_flight.saturating_sub(1);
             // Success or error, greetd has let go of the failed session. There
-            // is nothing to do and nothing to report.
+            // is nothing to report. With no failure delay, this is also the
+            // moment greetd can take the retry.
             if self.cleanup_cancel == Some(*request) {
                 self.cleanup_cancel = None;
+                if self.state == State::Delaying && self.base_failure_delay.is_zero() {
+                    return self.retry(now);
+                }
                 return Effect::None;
             }
             if *request != self.newest_request {
@@ -1157,6 +1170,10 @@ impl Reveal {
     /// The cancel goes out now rather than when the delay ends, so greetd is
     /// free however the user leaves this state. Its reply arrives during the
     /// delay and changes neither the countdown nor the message.
+    ///
+    /// With `failure-delay = 0` there is nothing to count down: the machine is
+    /// in `Delaying` only until greetd answers the cancel, and [`Self::update`]
+    /// retries then.
     fn fail(&mut self, now: Instant) -> Effect {
         self.failures = self.failures.saturating_add(1);
         let delay = failure_delay(self.base_failure_delay, self.failures);
@@ -1172,7 +1189,12 @@ impl Reveal {
         // out of reach on a real clock.
         self.delay_until = Some(now.checked_add(delay).unwrap_or(now));
         self.rejected_until = Some(now + REJECTED_FOR);
-        self.message = Some(Notice::error(countdown_copy(delay)));
+        let copy = if delay.is_zero() {
+            INCORRECT_PASSWORD_COPY.to_string()
+        } else {
+            countdown_copy(delay)
+        };
+        self.message = Some(Notice::error(copy));
         self.state = State::Delaying;
         Effect::Cancel(self.release_session())
     }
@@ -1197,21 +1219,38 @@ impl Reveal {
             None => Duration::ZERO,
         };
 
+        // With no failure delay this is reached only when greetd has not
+        // answered the cancel within a tick. The retry then queues behind the
+        // cancel, and the screen says that greetd is busy.
         if remaining.is_zero() {
-            self.delay_until = None;
-            self.message = None;
-            return match self.username.clone() {
-                Some(username) => self.start_conversation(username),
-                // No account to retry — nothing sane to do but go back to
-                // the tiles.
-                None => self.abandon(String::new(), now),
-            };
+            return self.retry(now);
         }
 
         // Redraw the countdown. `remaining` is rounded up so the copy never
         // says "0 s".
         self.message = Some(Notice::error(countdown_copy(remaining)));
         Effect::None
+    }
+
+    /// `Delaying` → `Creating`: a new session for the same user.
+    ///
+    /// A countdown line goes away with its countdown. With no failure delay the
+    /// line is all the user has been told, and it would be gone before it could
+    /// be read, so it stays until the user types, as other lines do.
+    fn retry(&mut self, now: Instant) -> Effect {
+        self.delay_until = None;
+        let Some(username) = self.username.clone() else {
+            // No account to retry — nothing sane to do but go back to the
+            // tiles.
+            return self.abandon(String::new(), now);
+        };
+        let kept = self
+            .message
+            .take()
+            .filter(|_| self.base_failure_delay.is_zero());
+        let effect = self.start_conversation(username);
+        self.message = kept;
+        effect
     }
 
     /// Escape, or the idle timeout, while a session is under configuration.
@@ -4870,6 +4909,209 @@ mod tests {
     }
 
     // ---- Input routing ---------------------------------------------------
+
+    // ---- `failure-delay = 0`: no wait (issue #32) --------------------------
+
+    const NO_WAIT_COPY: &str = "Incorrect password.";
+
+    fn no_delay() -> GreeterConfig {
+        GreeterConfig {
+            failure_delay: 0,
+            ..GreeterConfig::default()
+        }
+    }
+
+    /// The failure line is up, as an error, and names no wait.
+    fn assert_says_incorrect(reveal: &Reveal, why: &str) {
+        assert_eq!(reveal.message_line(), Some(NO_WAIT_COPY), "{why}");
+        assert_eq!(reveal.message_kind(), NoticeKind::Error, "{why}");
+    }
+
+    /// A machine with no failure delay that has just taken a wrong password,
+    /// with greetd's answer to the cancel still to come.
+    async fn wrong_password_with_no_delay() -> Harness {
+        let mut harness = Harness::with_config(
+            password_ok(),
+            &["jordan"],
+            no_delay(),
+            SavedState::default(),
+        );
+        drive_to(&mut harness, State::Delaying).await;
+        harness
+    }
+
+    #[tokio::test]
+    async fn with_no_delay_the_field_is_back_as_soon_as_greetd_is_ready() {
+        let ask = || Step::Prompt {
+            secret: true,
+            text: "Password:".to_string(),
+        };
+        let mut harness = Harness::with_config(
+            [
+                ask(),
+                Step::Failed("no".to_string()),
+                Step::Success, // the cancel's own reply
+                ask(),
+            ],
+            &["jordan"],
+            no_delay(),
+            SavedState::default(),
+        );
+        harness.choose_first_user().await;
+
+        // No tick is sent and no time passes.
+        harness.type_and_submit("wrong").await;
+
+        assert_eq!(harness.reveal.state, State::Prompting);
+        assert!(harness.reveal.password.is_empty());
+        assert_says_incorrect(&harness.reveal, "at the new prompt");
+        assert_eq!(
+            harness.calls(),
+            vec![
+                Call::CreateSession("jordan".to_string()),
+                Call::Respond { secret: true },
+                Call::CancelSession,
+                Call::CreateSession("jordan".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn with_no_delay_the_retry_waits_for_the_answer_to_the_cancel() {
+        for answer in [Step::Success, Step::Unavailable("gone".to_string())] {
+            let mut harness = wrong_password_with_no_delay().await;
+            assert_eq!(harness.reveal.state, State::Delaying);
+            assert!(harness.reveal.password.is_empty());
+            assert_says_incorrect(&harness.reveal, "before the reply");
+
+            // The field is disabled, so nothing typed now is kept for the
+            // next prompt, and nothing is sent.
+            for message in [
+                Message::Changed(Password::new("early".to_string())),
+                Message::Submitted,
+            ] {
+                let effect = harness.reveal.update(message, harness.now);
+                assert!(matches!(effect, Effect::None), "{effect:?}");
+            }
+            assert!(harness.reveal.password.is_empty());
+
+            let effect = harness.reveal.update(harness.reply(answer), harness.now);
+            assert!(matches!(effect, Effect::CreateSession(..)), "{effect:?}");
+            assert_eq!(harness.reveal.state, State::Creating);
+            assert_says_incorrect(&harness.reveal, "while greetd creates");
+
+            let prompt = harness.reply(Step::Prompt {
+                secret: true,
+                text: "Password:".to_string(),
+            });
+            let _ = harness.reveal.update(prompt, harness.now);
+            assert_eq!(harness.reveal.state, State::Prompting);
+            assert!(harness.reveal.password.is_empty());
+            assert_says_incorrect(&harness.reveal, "at the prompt");
+
+            // Typing takes the line down, as it takes down any other.
+            let typed = Message::Changed(Password::new(PASSWORD.to_string()));
+            let _ = harness.reveal.update(typed, harness.now);
+            assert_eq!(harness.reveal.message_line(), None);
+            assert_eq!(harness.reveal.rejected_until, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn with_no_delay_escape_before_the_cancel_is_answered_does_not_retry() {
+        let mut harness = wrong_password_with_no_delay().await;
+        let cleanup = harness.reveal.newest_request;
+
+        let effect = harness.reveal.update(Message::Dismissed, harness.now);
+        assert!(matches!(effect, Effect::Cancel(_)), "{effect:?}");
+
+        let late = Message::Step(cleanup, Step::Success);
+        let effect = harness.reveal.update(late, harness.now);
+        assert!(matches!(effect, Effect::None), "{effect:?}");
+        assert_eq!(harness.reveal.state, State::Cancelling);
+
+        let effect = harness
+            .reveal
+            .update(harness.reply(Step::Success), harness.now);
+        assert!(matches!(effect, Effect::None), "{effect:?}");
+        assert_eq!(harness.reveal.state, State::Idle);
+        assert!(harness.reveal.password.is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_delay_several_failures_in_a_row_never_wait() {
+        let mut login = Login::new(instant(Scenario::PasswordOk)).await;
+        login.reveal.base_failure_delay = Duration::ZERO;
+        login.choose(0).await;
+
+        // Past the point where the multiplier stops growing.
+        for failures in 1..=MAX_FAILURE_MULTIPLIER + 2 {
+            login.answer("wrong").await;
+            assert_eq!(login.reveal.state, State::Prompting, "{failures}");
+            assert_eq!(login.reveal.failures, failures);
+            assert!(login.reveal.password.is_empty());
+            assert_says_incorrect(&login.reveal, "after a failure");
+        }
+        assert_eq!(failure_delay(Duration::ZERO, u32::MAX), Duration::ZERO);
+
+        login.answer(PASSWORD).await;
+        login.assert_logged_in("alice", "after many failures");
+    }
+
+    /// greetd is slow with the cancel. The next tick of the delay's timer
+    /// queues the retry behind it and the screen says why nothing happens,
+    /// as with any other delay.
+    #[tokio::test]
+    async fn with_no_delay_a_slow_answer_to_the_cancel_is_waited_for_visibly() {
+        for cfg in either_cancel_reply(Scenario::PasswordOk) {
+            let why = format!("cancel_error: {}", cfg.cancel_error);
+            let mut login = Login::new(cfg).await;
+            login.reveal.base_failure_delay = Duration::ZERO;
+            let cancel = fail_with_the_cancel_unanswered(&mut login).await;
+            assert_says_incorrect(&login.reveal, &why);
+
+            login.now += TICK;
+            let effect = login.reveal.update(Message::FailureDelayElapsed, login.now);
+            let create = send_to_greetd(&login.backend, effect);
+            assert_eq!(login.reveal.message_line(), Some(STILL_BUSY_COPY), "{why}");
+            assert!(!create.is_finished(), "{why}");
+
+            let reply = login.greetd.answer(cancel).await;
+            let effect = login.reveal.update(reply, login.now);
+            assert_eq!(format!("{effect:?}"), "None", "{why}");
+            assert_says_incorrect(&login.reveal, &why);
+
+            let reply = login.greetd.answer(create).await;
+            let _ = login.reveal.update(reply, login.now);
+            assert_eq!(login.reveal.state, State::Prompting, "{why}");
+            assert_says_incorrect(&login.reveal, &why);
+            login.greetd.permits.add_permits(1_000);
+            login.answer(PASSWORD).await;
+            login.assert_logged_in("alice", &why);
+        }
+    }
+
+    #[tokio::test]
+    async fn with_no_delay_a_cancel_that_is_never_answered_can_still_be_left() {
+        for leave in [Message::Dismissed, Message::Tick] {
+            let mut login = Login::new(instant(Scenario::PasswordOk)).await;
+            login.reveal.base_failure_delay = Duration::ZERO;
+            let cancel = fail_with_the_cancel_unanswered(&mut login).await;
+            login.now += TICK;
+            let effect = login.reveal.update(Message::FailureDelayElapsed, login.now);
+            let create = send_to_greetd(&login.backend, effect);
+
+            login.now += IDLE_TIMEOUT;
+            let effect = login.reveal.update(leave, login.now);
+            assert_eq!(format!("{effect:?}"), "Cancel");
+            let second = send_to_greetd(&login.backend, effect);
+            login.now += CANCELLING_TIMEOUT;
+            let _ = login.reveal.update(Message::Tick, login.now);
+            assert_eq!(login.reveal.state, State::Idle);
+            assert!(login.reveal.password.is_empty());
+            assert!([&cancel, &create, &second].iter().all(|r| !r.is_finished()));
+        }
+    }
 
     #[test]
     fn events_route_to_the_right_messages() {

@@ -339,6 +339,8 @@ Modgud waits longer with each further failure in one startup,
 up to five times the base value. The largest value is `60`, which
 gives a wait of at most five minutes. Modgud reduces a larger value
 to `60` and writes a warning to its log.
+A value of `0` means no wait: you can type again as soon as greetd
+is ready.
 
 The config key `state-dir` names where Modgud keeps its own state
 file and cached wallpaper. Its default is `/var/lib/midgard-greeter`.
