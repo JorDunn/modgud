@@ -161,9 +161,9 @@ When you use one:
   here can strand a real login, not just glitch a status bar.
 - The async runtime is tokio, constructed once via iced's own `tokio` feature — no
   crate in this tree spins up a second `Runtime`. Tests use `#[tokio::test]`.
-- Zero hardcoded colors or sizes. Every value comes from `saola_theme::tokens` and
-  every widget style from `saola_theme::style` helpers, pinned at
-  `saola-theme-v0.15.0`. If a needed style doesn't exist, add it to saola-theme (its
+- Zero hardcoded colors or sizes. Every value comes from the resolved
+  `midgard::Theme` and every widget style from `midgard::style` helpers, pinned at
+  `libmidgard-v2.4.1`. If a needed style doesn't exist, add it to libmidgard (its
   own `CLAUDE.md` governs that repo) — don't restyle locally.
 - Jordan is newer to Rust: comment the non-obvious (async ownership, the greetd
   conversation's framing, the reveal machine's effect plumbing) as teaching notes;

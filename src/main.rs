@@ -112,7 +112,7 @@
 //! start that never completes still leaves the timestamp the next boot's
 //! session-failed banner reads. Session discovery and selection, the `env`
 //! passed along (`XDG_SESSION_TYPE`/`XDG_CURRENT_DESKTOP`), and the dedicated
-//! `screen_title` "Starting niri…" view all live inside `modules::session` and
+//! `Title` "Starting niri…" view all live inside `modules::session` and
 //! `modules::reveal`.
 
 use std::path::Path;
@@ -123,9 +123,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::widget::{column, container, image, row, stack, text, Space};
 use iced::{window, Center, ContentFit, Element, Fill, Task};
-use saola_theme::convert::{ui_font_regular, ColorExt};
-use saola_theme::style::container::{scrim, ScrimKind};
-use saola_theme::{style, to_iced_theme, Theme};
+use midgard::convert::{ui_font_regular, ColorExt};
+use midgard::style::container::{scrim, ScrimKind};
+use midgard::theme::{Mode, TypeRole};
+use midgard::{style, to_iced_theme, Chrome, Theme};
 
 use backend::{Backend, Step, StepFuture};
 use config::GreeterConfig;
@@ -234,9 +235,9 @@ fn exit_code(result: iced::Result, handed_off: bool) -> ExitCode {
 /// window's visuals, the connected backend, and the reveal machine, which owns
 /// the users, the sessions and the saved state itself.
 struct Greeter {
-    /// The design-system theme, built once at boot (`Theme::saola()`, no
-    /// `colors {}` override support yet) and bridged to `iced::Theme` by
-    /// [`Greeter::theme`] on every render.
+    /// The design-system theme, built once at boot and bridged to
+    /// `iced::Theme` by [`Greeter::theme`] on every render. Fixed for now to
+    /// Classic in dark mode: no `theme.toml` is read.
     theme: Theme,
     /// Read once in `boot`, never re-read (`docs/ARCHITECTURE.md`,
     /// "Decisions", Config row). `wallpaper`/`state_dir` are consumed at boot
@@ -347,7 +348,7 @@ impl Greeter {
         });
 
         let greeter = Greeter {
-            theme: Theme::saola(),
+            theme: Theme::classic(Mode::Dark),
             config,
             wallpaper: None,
             wallpaper_warmup: 0,
@@ -364,14 +365,13 @@ impl Greeter {
         )
     }
 
-    /// Bridges `saola_tokens::Theme` into the `iced::Theme` the renderer
+    /// Bridges the Midgard `Theme` into the `iced::Theme` the renderer
     /// wants (`to_iced_theme`'s own doc comment covers the palette
     /// mapping). Kept on `Greeter` rather than read fresh here because a
-    /// future `colors {}` config override (mirroring the panel's) would
-    /// need to apply to a theme built once at boot, not a fresh default
-    /// every render.
+    /// theme read from the system's files is one built at boot, not a
+    /// fresh default every render.
     fn theme(&self) -> iced::Theme {
-        to_iced_theme(&self.theme)
+        to_iced_theme(&self.theme, Chrome::Shell)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -580,7 +580,7 @@ impl Greeter {
         let ink = container(Space::new().width(Fill).height(Fill))
             .width(Fill)
             .height(Fill)
-            .style(style::container::ink_surface(&self.theme));
+            .style(style::container::surface(&self.theme, Chrome::Shell));
 
         let mut content = column![self.clock.view(&self.theme).map(Message::Clock)]
             .align_x(Center)
@@ -608,8 +608,8 @@ impl Greeter {
             content = content.push(
                 text(failure.clone())
                     .font(ui_font_regular(&self.theme))
-                    .size(self.theme.typography.size.secondary)
-                    .color(self.theme.on_ink.secondary.into_iced()),
+                    .size(self.theme.typography.role(TypeRole::Secondary).size)
+                    .color(self.theme.ground(Chrome::Shell).text.secondary.into_iced()),
             );
         }
 
@@ -628,8 +628,8 @@ impl Greeter {
                     .content_fit(ContentFit::Cover),
             );
         }
-        // §2's two lock/greeter scrims: the `LockRest` gradient at rest
-        // (nearly clear where the clock sits), the flat `LockAwake` once
+        // §2's two lock/greeter scrims: `LockRest` at rest (dark enough for
+        // the clock to stay readable on any wallpaper), `LockAwake` once
         // anything is asked of the user.
         let scrim_kind = if self.reveal.is_awake() {
             ScrimKind::LockAwake
@@ -640,7 +640,7 @@ impl Greeter {
             container(Space::new().width(Fill).height(Fill))
                 .width(Fill)
                 .height(Fill)
-                .style(scrim(&self.theme, scrim_kind)),
+                .style(scrim(&self.theme, Chrome::Shell, scrim_kind)),
         );
         layers = layers.push(centred);
 

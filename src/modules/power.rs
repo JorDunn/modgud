@@ -36,24 +36,25 @@
 //! actually produces `reveal::Effect::Power`. See that module's
 //! `activate_power` for the state machine this type serves.
 //!
-//! # The icons and the item recipe come from `saola-theme`
+//! # The icons and the item recipe come from `libmidgard`
 //!
-//! `saola_theme::icon::Icon::{Power, RotateCw, Moon}` ship as of
-//! `saola-theme-v0.14.0` (requested upstream 2026-09-03). Before that tag this
-//! module carried three interim Lucide assets and a local copy of the
-//! bare-icon item recipe; both are gone now. [`cluster_item`] is a thin
-//! wrapper over `saola_theme::widget::bare_icon_item` (style guide's
-//! "bare-icon menu": ivory at 55% at rest, full terracotta hovered/selected,
-//! one reserved caption slot per item) that only maps a [`PowerAction`] to its
-//! glyph and documents what "emphasized" means for this cluster.
+//! [`cluster_item`] is a thin wrapper over `midgard::widget::bare_icon_item`
+//! (style guide's "bare-icon menu": ivory at 55% at rest, the accent color
+//! hovered/selected, one reserved caption slot per item) that only maps a
+//! [`PowerAction`] to its glyph and documents what "emphasized" means for this
+//! cluster.
+//!
+//! Each item is a fixed 84 px square, so its caption has room for two lines
+//! of about 11 characters. The library cuts anything longer and ends it in
+//! `…`, so every caption here is written to fit; a test below checks that.
 //!
 
 use std::time::{Duration, Instant};
 
 use iced::Element;
-use saola_theme::icon::Icon;
-use saola_theme::widget::bare_icon_item;
-use saola_theme::Theme;
+use midgard::icon::Icon;
+use midgard::widget::bare_icon_item;
+use midgard::{Chrome, Theme};
 use zbus::Connection;
 
 // ---------------------------------------------------------------------------
@@ -89,11 +90,12 @@ impl PowerAction {
         }
     }
 
-    /// "Click again to shut down" (etc.) — the caption once [`Confirm::arm`]
-    /// has fired for this action.
+    /// "Click again to restart" (etc.) — the caption once [`Confirm::arm`]
+    /// has fired for this action. "Turn off", not "shut down": the second
+    /// line has room for 11 characters and "to shut down" is 12.
     pub fn confirm_copy(self) -> &'static str {
         match self {
-            PowerAction::PowerOff => "Click again to shut down",
+            PowerAction::PowerOff => "Click again to turn off",
             PowerAction::Reboot => "Click again to restart",
             PowerAction::Suspend => "Click again to suspend",
         }
@@ -224,7 +226,7 @@ fn dbus_failure(action: PowerAction, err: &zbus::Error) -> String {
 // Rendering — the bare-icon cluster item
 // ---------------------------------------------------------------------------
 
-/// One power button in the top-right cluster: `saola_theme::widget::
+/// One power button in the top-right cluster: `midgard::widget::
 /// bare_icon_item` over this action's glyph.
 ///
 /// `emphasized` is what the theme calls `hovered`, widened to cover both of
@@ -233,6 +235,9 @@ fn dbus_failure(action: PowerAction, err: &zbus::Error) -> String {
 /// armed, so a button that was clicked and then left (mouse moved away,
 /// keyboard elsewhere) still reads as "waiting for a second click" rather
 /// than fading back to 55%.
+///
+/// The library can also draw a keyboard focus ring round the item. It is not
+/// asked to here: keyboard focus shows as `emphasized`, as it always has.
 pub fn cluster_item<'a, M: Clone + 'a>(
     t: &Theme,
     action: PowerAction,
@@ -240,7 +245,15 @@ pub fn cluster_item<'a, M: Clone + 'a>(
     emphasized: bool,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    bare_icon_item(t, action.glyph(), caption, emphasized, on_press)
+    bare_icon_item(
+        t,
+        Chrome::Shell,
+        action.glyph(),
+        caption,
+        emphasized,
+        false,
+        on_press,
+    )
 }
 
 #[cfg(test)]
@@ -251,6 +264,12 @@ mod tests {
     // `--all-targets`. A test is not a runtime path — see every other test
     // module in this crate for the identical allow and rationale.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::{Id, Operation, Tree};
+    use iced::advanced::{layout, Layout};
+    use iced::{Rectangle, Size};
+    use midgard::theme::Mode;
 
     use super::*;
 
@@ -344,6 +363,54 @@ mod tests {
         for action in ALL {
             assert_ne!(action.label(), action.confirm_copy());
             assert!(action.confirm_copy().starts_with("Click again to "));
+        }
+    }
+
+    /// Every piece of text a laid-out widget draws. iced hands each `text`
+    /// widget's content to `Operation::text`, so this reads what is really on
+    /// screen, after the library has cut a caption that is too long.
+    #[derive(Default)]
+    struct DrawnText(Vec<String>);
+
+    impl Operation for DrawnText {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+
+        fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
+            self.0.push(text.to_string());
+        }
+    }
+
+    /// Lays one button out with the software renderer, which needs no
+    /// display, and returns its caption with line breaks as spaces.
+    fn drawn_caption(theme: &Theme, action: PowerAction, caption: &str) -> String {
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            iced::Font::DEFAULT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("the software renderer needs no display");
+
+        let mut item: Element<'_, ()> = cluster_item(theme, action, caption, true, Some(()));
+        let mut tree = Tree::new(item.as_widget());
+        let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 600.0));
+        let node = item.as_widget_mut().layout(&mut tree, &renderer, &limits);
+
+        let mut drawn = DrawnText::default();
+        item.as_widget_mut()
+            .operate(&mut tree, Layout::new(&node), &renderer, &mut drawn);
+        drawn.0.join(" ").replace('\n', " ")
+    }
+
+    #[test]
+    fn every_caption_fits_its_button_without_being_cut() {
+        for theme in [Theme::classic(Mode::Dark), Theme::index(Mode::Dark)] {
+            for action in ALL {
+                for caption in [action.label(), action.confirm_copy()] {
+                    assert_eq!(drawn_caption(&theme, action, caption), caption);
+                }
+            }
         }
     }
 

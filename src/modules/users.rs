@@ -26,14 +26,14 @@
 //! `UserName`, `RealName`, `IconFile`, `SystemAccount` and `Locked` are not
 //! every property a [`Row`] needs to exist at all. [`passes`] cannot apply the
 //! shell filter without a shell, and the avatar's `~/.face` fallback
-//! (`saola_theme::avatar::Avatar::resolve`) cannot try a candidate without a
+//! (`midgard::avatar::Avatar::resolve`) cannot try a candidate without a
 //! home directory. Both `Shell` and `HomeDirectory` are real, standard
 //! `org.freedesktop.Accounts.User` properties (the same ones a live `busctl
 //! introspect` against accounts-daemon shows).
 use std::path::PathBuf;
 
 use iced::widget::image::Handle;
-use saola_theme::avatar::Avatar;
+use midgard::avatar::Avatar;
 
 use crate::config::GreeterConfig;
 
@@ -43,7 +43,7 @@ const MIN_UID: u32 = 1000;
 const MAX_UID: u32 = 60000;
 
 /// The longest side a decoded avatar photo is downscaled to before becoming
-/// a [`Handle`]. Chosen independently of `saola_theme::tokens::avatar_lock`
+/// a [`Handle`]. Chosen independently of `midgard::theme::SIZES.avatar_lock`
 /// (88 px, the *display* diameter — see `avatar.rs`'s doc comment on why
 /// decoding stays with the consumer): 176 px is exactly 2x that, enough
 /// headroom for a scale-2 HiDPI output without ever handing `iced_wgpu` a
@@ -79,7 +79,7 @@ const PASSWD_PATH: &str = "/etc/passwd";
 
 /// One listed account, resolved and ready for the reveal machine's tile view.
 ///
-/// `Avatar` has no `Debug` impl (`saola-theme`'s `avatar.rs`: it holds an
+/// `Avatar` has no `Debug` impl (libmidgard's `avatar.rs`: it holds an
 /// `iced::widget::image::Handle`, which doesn't derive one either), so this
 /// type's own `Debug` is hand-written below rather than derived — the same
 /// discipline `main.rs`'s `Message` and `backend::Password` already follow.
@@ -405,13 +405,13 @@ fn filter(rows: Vec<Row>, config: &GreeterConfig) -> Vec<User> {
 }
 
 /// Resolves one filtered [`Row`]'s avatar and produces the [`User`] the tile
-/// view reads. Uses `saola_theme::avatar::Avatar::resolve` exactly as pinned
+/// view reads. Uses `midgard::avatar::Avatar::resolve` exactly as pinned
 /// (config/icon path, then `~/.face`, then initials) — see that function's own
 /// doc comment for the precedence and why it takes a decoder closure rather
 /// than doing the decode itself.
 fn to_user(row: Row) -> User {
     // Two layers bound the pre-auth avatar read (security review L-2). The
-    // theme's `max_bytes` cap (saola-theme-v0.14.0) refuses a candidate that
+    // theme's `max_bytes` cap refuses a candidate that
     // is not a regular file or is over 16 MiB *before* reading a byte, and
     // bounds the read itself so a file that grows after the stat still
     // cannot pass. `decode_avatar`'s own `image::Limits` then cap the

@@ -15,17 +15,17 @@
 //!
 //! # Type choices
 //!
-//! - **Clock**: `typography.size.lock_clock` (168px), the display (serif)
+//! - **Clock**: the `Clock` type role's size (168px), the display (serif)
 //!   face at its `weight.display` — tabular numerals are free (IBM Plex's
-//!   lining figures are already fixed-width; see `saola-theme`'s
+//!   lining figures are already fixed-width; see libmidgard's
 //!   `docs/decisions/tabular-numerals.md`).
-//! - **Date**: `typography.size.lock_date` (22px) — a dedicated token added
-//!   to `saola-tokens` specifically so the lockscreen and this greeter agree
-//!   on the number rather than each hand-picking one (see that token's own
-//!   doc comment: "saola-lockscreen invented 22px locally; the greeter must
-//!   match it"). Same display (serif) face as the clock, at `on_ink.
-//!   secondary` (de-emphasized, unlike the clock's full-emphasis
-//!   `on_ink.primary`) — a quiet companion line, not a second focal point.
+//! - **Date**: the `Date` type role's size (22px), so the lockscreen and this
+//!   greeter agree on the number rather than each hand-picking one. Only the
+//!   *size* comes from the role: Classic now sets that role in the UI (sans)
+//!   face, and this line keeps the clock's display (serif) face, as it always
+//!   had. At `text.secondary` (de-emphasized, unlike the clock's
+//!   full-emphasis `text.primary`) — a quiet companion line, not a second
+//!   focal point.
 //! - **Date format**: `"%a %d %b"` — reused verbatim from the panel's clock
 //!   module and the lockscreen's own date line, so all three surfaces agree.
 
@@ -34,8 +34,9 @@ use std::time::Duration;
 use chrono::{DateTime, Local, Timelike};
 use iced::widget::{column, text};
 use iced::{Center, Element};
-use saola_theme::convert::{display_font, ColorExt};
-use saola_theme::Theme;
+use midgard::convert::{display_font, ColorExt};
+use midgard::theme::TypeRole;
+use midgard::{Chrome, Theme};
 
 /// The clock module's own message type, nested into `main.rs`'s outer
 /// `Message` enum as `Message::Clock` — `main.rs` never inspects `Tick`
@@ -56,15 +57,16 @@ impl Clock {
     /// stacked here, and exactly which tokens each one uses.
     pub fn view(&self, theme: &Theme) -> Element<'_, Message> {
         let now = Local::now();
+        let ink = theme.ground(Chrome::Shell).text;
         column![
             text(format_clock(now))
                 .font(display_font(theme))
-                .size(theme.typography.size.lock_clock)
-                .color(theme.on_ink.primary.into_iced()),
+                .size(theme.typography.role(TypeRole::Clock).size)
+                .color(ink.primary.into_iced()),
             text(format_date(now))
                 .font(display_font(theme))
-                .size(theme.typography.size.lock_date)
-                .color(theme.on_ink.secondary.into_iced()),
+                .size(theme.typography.role(TypeRole::Date).size)
+                .color(ink.secondary.into_iced()),
         ]
         .align_x(Center)
         .into()
