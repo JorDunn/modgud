@@ -74,7 +74,7 @@ pub struct Layout {
     /// How many user tiles are drawn (0 when `show_user_list #false`, or
     /// while discovery has not resolved yet).
     pub tiles: usize,
-    /// Whether the "Not listed?" tile is drawn.
+    /// Whether the "Not listed?" tile is drawn, as the last of the strip.
     pub not_listed: bool,
     /// Whether a text field is drawn.
     pub field: bool,
@@ -373,20 +373,6 @@ mod tests {
                 "{movement:?} moved off the only focusable target"
             );
         }
-    }
-
-    #[test]
-    fn the_tile_row_holds_the_not_listed_entry_even_with_no_tiles() {
-        let layout = Layout {
-            not_listed: true,
-            field: true,
-            ..Layout::default()
-        };
-        assert_eq!(
-            layout.order(),
-            vec![FocusTarget::NotListed, FocusTarget::Field]
-        );
-        assert_eq!(layout.first(), Some(FocusTarget::NotListed));
     }
 
     #[test]

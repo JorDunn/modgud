@@ -1502,12 +1502,16 @@ impl Reveal {
         }
     }
 
-    /// What is on screen, for `modules::focus`. Built fresh on every
-    /// traversal so it can never disagree with `view`.
+    /// What is on screen, for `modules::focus`. While `Selecting`,
+    /// [`Self::view`] draws from this too, so a key cannot reach something
+    /// that is not drawn.
     fn layout(&self) -> focus::Layout {
+        let tiles = self.tile_count();
         focus::Layout {
-            tiles: self.tile_count(),
-            not_listed: self.state == State::Selecting,
+            tiles,
+            // The last tile of the strip. With no user tiles there is no
+            // strip, and the username field is open already.
+            not_listed: self.state == State::Selecting && tiles > 0,
             field: self.username_field_open || self.prompt.is_some(),
             sessions: self.session_pill_count(),
             // Always present, matching `Self::power_view` being drawn
@@ -1520,8 +1524,7 @@ impl Reveal {
         }
     }
 
-    /// How many tiles are drawn. `show_user_list #false` hides them all; the
-    /// "Not listed?" entry is always offered regardless
+    /// How many user tiles are drawn. `show-user-list = false` hides them all
     /// (`docs/ARCHITECTURE.md`, "Decisions", Users row).
     fn tile_count(&self) -> usize {
         if self.show_user_list {
@@ -1657,17 +1660,20 @@ impl Reveal {
             // total-function answer rather than an `unreachable!`.
             State::Idle => {}
             State::Selecting => {
-                if self.tile_count() > 0 {
+                // Drawn from the same description that Tab and the arrows
+                // walk, so the keyboard cannot reach what is not here.
+                let shown = self.layout();
+                if shown.not_listed {
                     stack = stack.push(self.tiles(t));
                 }
-                if self.username_field_open {
+                if shown.field {
                     stack = stack.push(self.username_field(t));
                 }
                 // The session choices of style guide §7, drawn here as pills
                 // below the field, and last in this column regardless of whether
                 // the field itself is open, so the row's position does not
                 // jump depending on tile vs. "Not listed?" state.
-                if self.session_pill_count() > 0 {
+                if shown.sessions > 0 {
                     stack = stack.push(self.sessions_view(t));
                 }
             }
@@ -3710,6 +3716,92 @@ mod tests {
         }
         harness.send(Message::FocusMoved(focus::Move::Next)).await;
         assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(0));
+    }
+
+    /// The two ways to have no tiles: the list is switched off, or nobody was
+    /// found. Woken, with `sessions` pills to choose from.
+    fn awake_with_no_tiles(sessions: usize) -> [Harness; 2] {
+        let hidden = GreeterConfig {
+            show_user_list: false,
+            ..GreeterConfig::default()
+        };
+        let mut harnesses = [
+            Harness::with_config([], &["jordan"], hidden, SavedState::default()),
+            Harness::new([], &[]),
+        ];
+        for harness in &mut harnesses {
+            if sessions > 0 {
+                harness.reveal.show_sessions = true;
+                harness.reveal.sessions = two_sessions();
+            }
+            harness.reveal.update(Message::Woke, harness.now);
+        }
+        harnesses
+    }
+
+    /// Presses `movement` once for each of `expected`, and checks where the
+    /// focus goes and that only the field asks for iced's focus.
+    fn walk(harness: &mut Harness, movement: focus::Move, expected: &[FocusTarget]) {
+        for &target in expected {
+            let effect = harness
+                .reveal
+                .update(Message::FocusMoved(movement), harness.now);
+            assert_eq!(harness.reveal.focus, target, "{movement:?}");
+            assert_eq!(
+                matches!(effect, Effect::Focus(_)),
+                target == FocusTarget::Field,
+                "{movement:?} to {target:?} gave {effect:?}"
+            );
+        }
+    }
+
+    const POWER_OFF: FocusTarget = FocusTarget::Power(PowerAction::PowerOff);
+    const REBOOT: FocusTarget = FocusTarget::Power(PowerAction::Reboot);
+    const SUSPEND: FocusTarget = FocusTarget::Power(PowerAction::Suspend);
+
+    #[test]
+    fn with_an_empty_user_list_tab_and_shift_tab_skip_the_hidden_entry() {
+        use focus::Move::{Next, Previous};
+        for mut harness in awake_with_no_tiles(0) {
+            assert_eq!(harness.reveal.focus, FocusTarget::Field);
+            let field = FocusTarget::Field;
+            walk(&mut harness, Next, &[POWER_OFF, REBOOT, SUSPEND, field]);
+            walk(&mut harness, Previous, &[SUSPEND, REBOOT, POWER_OFF, field]);
+        }
+    }
+
+    #[test]
+    fn with_an_empty_user_list_the_arrows_skip_the_hidden_entry() {
+        use focus::Move::{Down, Left, Right, Up};
+        for mut harness in awake_with_no_tiles(2) {
+            // The field is the top row, and alone in it.
+            for movement in [Up, Left, Right] {
+                harness
+                    .reveal
+                    .update(Message::FocusMoved(movement), harness.now);
+                assert_eq!(harness.reveal.focus, FocusTarget::Field, "{movement:?}");
+            }
+            walk(&mut harness, Down, &[FocusTarget::Session(0), POWER_OFF]);
+            walk(
+                &mut harness,
+                Up,
+                &[FocusTarget::Session(0), FocusTarget::Field],
+            );
+        }
+    }
+
+    #[test]
+    fn users_that_arrive_after_waking_bring_the_entry_into_the_tab_order() {
+        let mut harness = Harness::new([], &[]);
+        harness.reveal.update(Message::Woke, harness.now);
+
+        harness.reveal.set_users(roster(&["jordan"]));
+
+        walk(
+            &mut harness,
+            focus::Move::Previous,
+            &[FocusTarget::NotListed, FocusTarget::Tile(0)],
+        );
     }
 
     #[tokio::test]

@@ -340,6 +340,43 @@ fn only_what_has_the_keyboard_focus_has_a_ring() {
     }
 }
 
+/// With no user tiles, every place the keyboard can go shows a ring. The field
+/// is the exception here: its ring comes with iced's own focus, which the
+/// effect asks for.
+#[test]
+fn with_no_tiles_every_key_press_leaves_the_focus_on_something_drawn() {
+    let now = Instant::now();
+    let mut renderer = renderer("tiny-skia");
+    let hidden = GreeterConfig {
+        show_user_list: false,
+        ..GreeterConfig::default()
+    };
+    let nobody = Roster { users: Vec::new() };
+    for (config, users) in [(hidden, roster()), (GreeterConfig::default(), nobody)] {
+        let (mut greeter, _) = Greeter::boot();
+        greeter.theme = Theme::index(Mode::Light);
+        greeter.reveal = Reveal::new(&config, &state_file::State::default(), now, 0);
+        greeter.reveal.set_users(users);
+        greeter.reveal.update(Message::Woke, now);
+        // Twice round the field and the three power buttons, each way.
+        for movement in [Move::Next, Move::Previous] {
+            for press in 1..=8 {
+                let effect = greeter.reveal.update(Message::FocusMoved(movement), now);
+                if matches!(effect, Effect::Focus(_)) {
+                    continue;
+                }
+                assert!(
+                    draws_in(&mut renderer, &mut greeter, |t| &mut t
+                        .shell
+                        .interaction
+                        .focus),
+                    "{movement:?} {press}: no ring"
+                );
+            }
+        }
+    }
+}
+
 /// libmidgard sets no upper limit on a theme's line height. Nothing on these
 /// screens uses it, so even a huge one must change nothing. If this fails,
 /// something started to use it, and it needs a limit in `system_theme.rs`.
