@@ -151,7 +151,7 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{button, column, mouse_area, row, text, text_input};
+use iced::widget::{button, column, container, mouse_area, row, text, text_input};
 use iced::{Center, Element, Length, Subscription};
 use midgard::convert::{display_font, ui_font, ui_font_regular, ColorExt};
 use midgard::style;
@@ -1890,15 +1890,18 @@ impl Reveal {
             let selected = self.selected_session == index;
             let focused = self.focus == FocusTarget::Session(index);
 
-            let pill = button(
-                text(session.name.clone())
-                    .font(ui_font(t))
-                    .size(t.typography.role(TypeRole::Body).size),
-            )
-            .padding(t.sizes.popover_padding)
-            .height(Length::Fixed(t.sizes.list_row))
-            .style(style::button::list_row(t, Chrome::Shell, selected, focused))
-            .on_press(Message::SessionChosen(index));
+            let name = text(session.name.clone())
+                .font(ui_font(t))
+                .size(t.typography.role(TypeRole::Body).size);
+            // A row has a fixed height and pads its sides only. Padding the
+            // top and bottom too would leave the name no height at all. iced's
+            // `button` puts its content at the top, so a container as tall as
+            // the pill centres it, as `widget::disclosure_row` does.
+            let pill = button(container(name).height(Length::Fill).align_y(Center))
+                .padding([0.0, t.sizes.popover_padding])
+                .height(Length::Fixed(t.sizes.list_row))
+                .style(style::button::list_row(t, Chrome::Shell, selected, focused))
+                .on_press(Message::SessionChosen(index));
 
             strip = strip.push(pill);
         }
