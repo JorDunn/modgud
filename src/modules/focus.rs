@@ -10,7 +10,7 @@
 //! widget tree in construction order and know nothing about rows. The
 //! greeter's ring is two-dimensional (a strip of user tiles, then the
 //! field, then session pills, then the power cluster), and the §4 focus
-//! ring is drawn by `saola_theme::style::button::selection_tile`'s own
+//! ring is drawn by `midgard::style::button::selection_tile`'s own
 //! `focused` parameter — which needs *this* crate to say which target has
 //! focus. So focus is app state, and this module is the only thing that
 //! moves it.

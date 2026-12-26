@@ -55,10 +55,11 @@ use iced::futures::{SinkExt, Stream};
 use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::widget::{text, Space};
 use iced::{Element, Subscription};
+use midgard::convert::{ui_font_regular, ColorExt};
+use midgard::theme::TypeRole;
+use midgard::{Chrome, Theme};
 use niri_ipc::socket::SOCKET_PATH_ENV;
 use niri_ipc::{Event, KeyboardLayouts, Reply, Request, Response};
-use saola_theme::convert::{ui_font_regular, ColorExt};
-use saola_theme::Theme;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
@@ -159,8 +160,8 @@ impl Keyboard {
         match copy {
             Some(copy) => text(copy)
                 .font(ui_font_regular(t))
-                .size(t.typography.size.secondary)
-                .color(t.on_ink.secondary.into_iced())
+                .size(t.typography.role(TypeRole::Secondary).size)
+                .color(t.ground(Chrome::Shell).text.secondary.into_iced())
                 .into(),
             None => Space::new().into(),
         }

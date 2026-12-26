@@ -134,7 +134,7 @@
 //! [`Effect::Start`]'s `cmd` and `env` (`XDG_SESSION_TYPE=wayland`,
 //! `XDG_CURRENT_DESKTOP=<desktop_names or niri>` — see `modules::session`),
 //! and deliberately leaves [`Self::message`] untouched: the `Starting` surface
-//! is [`Self::starting_view`]'s dedicated 44 px `screen_title` text, not the
+//! is [`Self::starting_view`]'s dedicated 44 px `Title` text, not the
 //! shared message line every other state uses.
 //!
 //! # What this module deliberately does not do
@@ -153,9 +153,10 @@ use std::time::{Duration, Instant};
 
 use iced::widget::{button, column, mouse_area, row, text, text_input};
 use iced::{Center, Element, Length, Subscription};
-use saola_theme::convert::{display_font, ui_font, ui_font_regular, ColorExt};
-use saola_theme::style;
-use saola_theme::{avatar, Surface, Theme};
+use midgard::convert::{display_font, ui_font, ui_font_regular, ColorExt};
+use midgard::style;
+use midgard::theme::TypeRole;
+use midgard::{avatar, Chrome, Theme};
 
 use crate::backend::{Password, Step};
 use crate::config::GreeterConfig;
@@ -174,7 +175,7 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// "Try again in N s." copy.
 const TICK: Duration = Duration::from_secs(1);
 
-/// How long the field keeps its rejected (accent-light ring) styling after a
+/// How long the field keeps its rejected (danger-colored ring) styling after a
 /// failure.
 const REJECTED_FOR: Duration = Duration::from_millis(1_200);
 
@@ -191,7 +192,7 @@ const SESSION_FAILED_WINDOW_SECS: u64 = 60;
 const SESSION_FAILED_COPY: &str = "The last session ended unexpectedly.";
 
 /// What the surface says between `start_session` and process exit —
-/// style guide §7's greeter row: `screen_title` (44 px serif) "Starting
+/// style guide §7's greeter row: `Title` (44 px serif) "Starting
 /// niri…". Rendered by [`Reveal::starting_view`], not the shared
 /// [`Reveal::message`] line: `hand_off` deliberately leaves `message`
 /// untouched, so this copy is the *only* thing on screen while `Starting`.
@@ -1034,7 +1035,7 @@ impl Reveal {
     /// **Deliberately does not touch [`Self::message`].** Unlike every
     /// other transition in this module, the `Starting` surface is not the
     /// message line at all — it is [`Self::starting_view`]'s dedicated
-    /// `screen_title` text (style guide §7). Leaving `message` as it was
+    /// `Title` text (style guide §7). Leaving `message` as it was
     /// (cleared, in every real path here — `submit`/`step_while_answering`
     /// already cleared it before `Step::Success` could arrive) keeps the
     /// two rendering paths from ever fighting over the same line.
@@ -1595,8 +1596,8 @@ impl Reveal {
             stack = stack.push(
                 text(SESSION_FAILED_COPY)
                     .font(ui_font_regular(t))
-                    .size(t.typography.size.secondary)
-                    .color(t.palette.accent_light.into_iced()),
+                    .size(t.typography.role(TypeRole::Secondary).size)
+                    .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
             );
         }
 
@@ -1632,8 +1633,8 @@ impl Reveal {
                     stack = stack.push(
                         text(prompt.text.as_str())
                             .font(ui_font_regular(t))
-                            .size(t.typography.size.body)
-                            .color(t.on_ink.secondary.into_iced()),
+                            .size(t.typography.role(TypeRole::Body).size)
+                            .color(t.ground(Chrome::Shell).text.secondary.into_iced()),
                     );
                     stack = stack.push(self.answer_field(t, prompt));
                 }
@@ -1641,14 +1642,13 @@ impl Reveal {
         }
 
         if let Some(message) = self.message_line() {
-            // §1: accent-light is accent-coloured text on ink — hints and
-            // error copy both. Severity is carried by the wording; this
-            // design system has no danger colour.
+            // Hints and error copy both take the accent text color, so
+            // severity is carried by the wording.
             stack = stack.push(
                 text(message)
                     .font(ui_font_regular(t))
-                    .size(t.typography.size.body)
-                    .color(t.palette.accent_light.into_iced()),
+                    .size(t.typography.role(TypeRole::Body).size)
+                    .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
             );
         }
 
@@ -1718,8 +1718,8 @@ impl Reveal {
             stack = stack.push(
                 text(error.as_str())
                     .font(ui_font_regular(t))
-                    .size(t.typography.size.secondary)
-                    .color(t.palette.accent_light.into_iced()),
+                    .size(t.typography.role(TypeRole::Secondary).size)
+                    .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
             );
         }
         stack.into()
@@ -1732,10 +1732,10 @@ impl Reveal {
         for (index, user) in self.users.users.iter().enumerate() {
             let focused = self.focus == FocusTarget::Tile(index);
             let content = column![
-                avatar::view(t, &user.avatar, t.sizes.avatar_lock),
+                avatar::view(t, Chrome::Shell, &user.avatar, t.sizes.avatar_lock),
                 text(user.display_name.clone())
                     .font(ui_font(t))
-                    .size(t.typography.size.launcher_input),
+                    .size(t.typography.role(TypeRole::InputLarge).size),
             ]
             .align_x(Center)
             .spacing(t.sizes.pill_gap);
@@ -1749,7 +1749,7 @@ impl Reveal {
                 .height(Length::Shrink)
                 .style(style::button::selection_tile(
                     t,
-                    Surface::Ink,
+                    Chrome::Shell,
                     focused,
                     focused,
                 ))
@@ -1768,10 +1768,10 @@ impl Reveal {
         // disc is taller than the 44 px hit-target floor, so `Length::Shrink`
         // matches the user tiles above rather than pinning a fixed height.
         let not_listed_content = column![
-            avatar::placeholder(t, t.sizes.avatar_lock),
+            avatar::placeholder(t, Chrome::Shell, t.sizes.avatar_lock),
             text("Not listed?")
                 .font(ui_font(t))
-                .size(t.typography.size.launcher_input),
+                .size(t.typography.role(TypeRole::InputLarge).size),
         ]
         .align_x(Center)
         .spacing(t.sizes.pill_gap);
@@ -1781,7 +1781,7 @@ impl Reveal {
                 .height(Length::Shrink)
                 .style(style::button::selection_tile(
                     t,
-                    Surface::Ink,
+                    Chrome::Shell,
                     not_listed_focused,
                     not_listed_focused,
                 ))
@@ -1798,8 +1798,8 @@ impl Reveal {
     /// three-way gate.
     ///
     /// `style::button::list_row` rather than `selection_tile`: the tiles
-    /// above are square grid tiles at `radii.tile`, but a session pill is a
-    /// plain text pill at `radii.pill` — the same distinction the style
+    /// above are square grid tiles at `radius.tile`, but a session pill is a
+    /// plain text pill at `radius.row` — the same distinction the style
     /// guide itself draws between a "grid-view tile" and a "list row".
     fn sessions_view(&self, t: &Theme) -> Element<'_, Message> {
         let mut strip = row![].spacing(t.sizes.pill_gap).align_y(Center);
@@ -1811,11 +1811,11 @@ impl Reveal {
             let pill = button(
                 text(session.name.clone())
                     .font(ui_font(t))
-                    .size(t.typography.size.body),
+                    .size(t.typography.role(TypeRole::Body).size),
             )
             .padding(t.sizes.popover_padding)
             .height(Length::Fixed(t.sizes.list_row))
-            .style(style::button::list_row(t, Surface::Ink, selected, focused))
+            .style(style::button::list_row(t, Chrome::Shell, selected, focused))
             .on_press(Message::SessionChosen(index));
 
             strip = strip.push(pill);
@@ -1835,21 +1835,26 @@ impl Reveal {
 
         let mut stack = column![].align_x(Center).spacing(t.sizes.pill_gap);
         if let Some(user) = self.chosen_user() {
-            stack = stack.push(avatar::view(t, &user.avatar, t.sizes.avatar_lock));
+            stack = stack.push(avatar::view(
+                t,
+                Chrome::Shell,
+                &user.avatar,
+                t.sizes.avatar_lock,
+            ));
         }
         stack = stack.push(
             text(name)
                 .font(ui_font(t))
-                .size(t.typography.size.launcher_input)
-                .color(t.on_ink.primary.into_iced()),
+                .size(t.typography.role(TypeRole::InputLarge).size)
+                .color(t.ground(Chrome::Shell).text.primary.into_iced()),
         );
         stack.into()
     }
 
     /// The `Starting`/`Exiting` surface: style guide §7's screen title —
-    /// `screen_title` (44 px), the display (serif) face, centred over the
+    /// `Title` (44 px), the display (serif) face, centred over the
     /// `LockAwake` scrim `main.rs` already draws for every awake state. Unlike
-    /// [`Self::account`]'s `launcher_input`-sized text, this is the same
+    /// [`Self::account`]'s `InputLarge`-sized text, this is the same
     /// visual weight as [`crate::modules::clock::Clock`]'s at-rest clock line
     /// — the greeter's one other full-size title — because a handoff in
     /// progress deserves the same prominence as the clock it is about to
@@ -1857,8 +1862,8 @@ impl Reveal {
     fn starting_view(&self, t: &Theme) -> Element<'_, Message> {
         text(STARTING_COPY)
             .font(display_font(t))
-            .size(t.typography.size.screen_title)
-            .color(t.on_ink.primary.into_iced())
+            .size(t.typography.role(TypeRole::Title).size)
+            .color(t.ground(Chrome::Shell).text.primary.into_iced())
             .into()
     }
 
@@ -1868,10 +1873,10 @@ impl Reveal {
         let field = text_input("Username", &self.username_input)
             .id(username_input_id())
             .font(ui_font_regular(t))
-            .size(t.typography.size.launcher_input)
+            .size(t.typography.role(TypeRole::InputLarge).size)
             .padding(field_padding(t))
             .width(Length::Fixed(t.sizes.popover_width))
-            .style(style::text_input::prompt(t, Surface::Ink))
+            .style(style::text_input::prompt(t, Chrome::Shell))
             .on_input(Message::UsernameChanged)
             .on_submit(Message::Submitted);
         field.into()
@@ -1890,16 +1895,16 @@ impl Reveal {
         // choice has to be boxed rather than branched around the builder.
         let rejected = self.rejected_until.is_some();
         let styling: FieldStyle = if rejected {
-            Box::new(style::text_input::prompt_rejected(t, Surface::Ink))
+            Box::new(style::text_input::prompt_rejected(t, Chrome::Shell))
         } else {
-            Box::new(style::text_input::prompt(t, Surface::Ink))
+            Box::new(style::text_input::prompt(t, Chrome::Shell))
         };
 
         text_input("", self.password.displayable())
             .id(password_input_id())
             .secure(prompt.secret)
             .font(ui_font_regular(t))
-            .size(t.typography.size.launcher_input)
+            .size(t.typography.role(TypeRole::InputLarge).size)
             .padding(field_padding(t))
             .width(Length::Fixed(t.sizes.popover_width))
             .style(move |theme, status| styling(theme, status))
@@ -1917,7 +1922,7 @@ impl Reveal {
 // Free functions
 // ---------------------------------------------------------------------------
 
-/// One of `saola_theme`'s two prompt-field styles, chosen at render time.
+/// One of libmidgard's two prompt-field styles, chosen at render time.
 ///
 /// `style::text_input::prompt` and `::prompt_rejected` return distinct
 /// opaque `impl Fn` types, so the choice between them cannot be an
@@ -1932,12 +1937,12 @@ type FieldStyle = Box<dyn Fn(&iced::Theme, text_input::Status) -> text_input::St
 /// `text_input` has no `height` builder.
 const DEFAULT_LINE_HEIGHT: f32 = 1.3;
 
-/// Vertical padding that makes a `launcher_input`-sized field exactly
+/// Vertical padding that makes an `InputLarge`-sized field exactly
 /// `field_lock` (62 px) tall, with `popover_padding` either side. Every
 /// number comes from a token; the arithmetic is the derivation, spelled out
 /// here rather than as a constant.
 fn field_padding(t: &Theme) -> iced::Padding {
-    let content = t.typography.size.launcher_input * DEFAULT_LINE_HEIGHT;
+    let content = t.typography.role(TypeRole::InputLarge).size * DEFAULT_LINE_HEIGHT;
     let vertical = ((t.sizes.field_lock - content) / 2.0).max(0.0);
     iced::Padding {
         top: vertical,
@@ -2048,7 +2053,7 @@ mod tests {
     use crate::fake_server::{Config, Progress, Reply, Scenario, Session as FakeSession, Slots};
     use crate::modules::session::{self, Session};
     use crate::modules::users::{Roster, User};
-    use saola_theme::avatar::Avatar;
+    use midgard::avatar::Avatar;
     use std::sync::Arc;
 
     const PASSWORD: &str = "hunter2";

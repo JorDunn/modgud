@@ -30,7 +30,7 @@ Binding. Each row is the current behavior.
 | Login conversation | Visible and secret prompts, info and error messages, the expired-password chain, wrong-password feedback, a growing delay after each failure, and a message when greetd cannot be reached. |
 | Keyboard state | "Caps Lock on" is inferred from the case of typed letters. The layout name comes from niri's IPC and shows only when more than one layout is configured. Both show at rest too. There is no control to switch layouts. |
 | Power | Shut down, restart and suspend through logind on the system bus, always with `interactive = false`. A polkit rule in `contrib/` allows them for the `greeter` user. Each needs a second activation between 250 ms and 3 s after the first. |
-| Battery | Shown when a battery is present: glyph and percentage, `accent_light` while charging. |
+| Battery | Shown when a battery is present: glyph and percentage, in the accent text color while charging. |
 | Temperature | Not shown, as the style guide asks. Outdoor temperature would need a network call from the login screen. |
 | Wallpaper | No image is shipped, and the plain Ink background is the intended default. To add one, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to plain Ink, with a warning, except a missing file at the default path that the config does not name. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
 | Config | TOML at `/etc/xdg/midgard/greeter.toml`, or the file named by `$MIDGARD_GREETER_CONFIG`. Read once at start. A bad file or value gives a warning and the default, never a failure to start. |
@@ -38,7 +38,7 @@ Binding. Each row is the current behavior.
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
 | Idle | swayidle, started by the greeter's niri config, turns the monitors off after 300 seconds. |
 | Accessibility | A complete keyboard path with a visible focus ring. No screen-reader support. |
-| Theme | `saola-theme` v0.15.0. Every color, size and widget style comes from it; a missing one is added there, not here. |
+| Theme | `libmidgard` v2.4.1, without its `live` feature. The theme is fixed to Classic in dark mode. Every color, size and widget style comes from the library; a missing one is added there, not here. |
 | Development | A scripted greetd server, `src/bin/fake-greetd.rs`, and a nested niri. No cargo feature bypasses the login. |
 
 ## Module map

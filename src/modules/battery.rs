@@ -4,10 +4,10 @@
 //! pattern (an async worker owns the D-Bus proxy and pushes snapshots through
 //! an `iced::stream` channel; the UI thread never touches D-Bus) is identical,
 //! but the *rendering* follows `docs/ARCHITECTURE.md`'s Battery decision
-//! (shown when present; glyph and percentage; `accent_light` while charging):
+//! (shown when present; glyph and percentage; accent-colored while charging):
 //! where the panel went icon-only (2026-08-01) and moved the percentage into
 //! its popover, the greeter has no popover to put it in, so both the leveled
-//! glyph ([`saola_theme::icon::battery_icon`]) and the bare `NN%` render
+//! glyph ([`midgard::icon::battery_icon`]) and the bare `NN%` render
 //! inline.
 //!
 //! The panel's proxy also tracks `time_to_empty`/`time_to_full`/
@@ -19,9 +19,9 @@
 //!
 //! # Design language
 //!
-//! Same one rule as the panel: terracotta (`palette.accent_light`) is
+//! Same one rule as the panel: terracotta (`interaction.accent_text`) is
 //! reserved for the *live* state — charging — and even then it's a small
-//! accent, not a flood; everything else is a plain ivory (`on_ink.primary`)
+//! accent, not a flood; everything else is a plain ivory (`text.primary`)
 //! glyph and label. No third treatment, no green/red battery colors. If no
 //! battery is present — or UPower isn't on the bus at all — the module
 //! renders nothing and the greeter carries on (the same "quiet until proven
@@ -32,9 +32,10 @@ use iced::futures::stream::{self, StreamExt};
 use iced::futures::{SinkExt, Stream};
 use iced::widget::{row, text, Space};
 use iced::{Center, Element, Subscription};
-use saola_theme::convert::{ui_font_regular, ColorExt};
-use saola_theme::icon::{battery_icon, icon};
-use saola_theme::Theme;
+use midgard::convert::{ui_font_regular, ColorExt};
+use midgard::icon::{battery_icon, icon};
+use midgard::theme::TypeRole;
+use midgard::{Chrome, Theme};
 use zbus::Connection;
 
 /// The battery module's own message type, nested into `main.rs`'s outer
@@ -108,22 +109,24 @@ impl Battery {
         // see the module doc comment's "one rule". The bolt glyph
         // ([`battery_icon`]) already tells the state apart on shape alone,
         // so the accent is reinforcement, not the only signal.
+        let ground = theme.ground(Chrome::Shell);
         let color = if self.charging {
-            theme.palette.accent_light
+            ground.interaction.accent_text
         } else {
-            theme.on_ink.primary
+            ground.text.primary
         }
         .into_iced();
 
         row![
             icon(
+                theme,
                 battery_icon(self.percentage, self.charging),
                 theme.sizes.icon_bar,
                 color,
             ),
             text(format!("{:.0}%", self.percentage))
                 .font(ui_font_regular(theme))
-                .size(theme.typography.size.bar)
+                .size(theme.typography.role(TypeRole::Bar).size)
                 .color(color),
         ]
         .align_y(Center)

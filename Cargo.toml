@@ -8,17 +8,15 @@ license = "MIT OR Apache-2.0"
 # `tag` and `version` must move together: `version` names the crate version
 # inside the tagged checkout, and cargo errors loudly if they disagree — see
 # saola-panel's Cargo.toml for the full history of why that's the point, not
-# a nuisance. Pinned to v0.15.0 (docs/ARCHITECTURE.md, "Decisions",
-# Theme row) so this crate reads the exact token set the greeter's design was
-# verified against: `avatar::{Avatar, resolve, initials_from, view}`,
-# `style::button::selection_tile`, `style::container::{scrim, ScrimKind,
-# disc}`, `style::text_input::{prompt, prompt_rejected}`,
-# `icon::{battery_icon, Icon::MarkHorns}`, and the `screen_title`,
-# `lock_clock`, `lock_date`, `avatar_lock`, `avatar_initials`, `field_lock`,
-# `lock_stack_gap`, `hit_target_touch` tokens (all confirmed present at the
-# `saola-theme-v0.15.0` tag — the sizing tokens live in the `saola-tokens`
-# crate, re-exported here as `saola_theme::tokens`).
-saola-theme = { git = "https://github.com/JorDunn/saola-theme", tag = "saola-theme-v0.15.0", version = "0.15.0" }
+# a nuisance. The package is `libmidgard`; code imports it as `midgard`, and
+# the theme data (`midgard-theme`) is re-exported as `midgard::theme`, so it
+# needs no line of its own. If one is ever added, or `midgard-config`, pin it
+# to this same tag: with two tags Cargo builds `midgard-theme` twice.
+#
+# The `live` feature stays off. It follows the user's theme while the app
+# runs and can write the system color scheme; the greeter has no user session
+# to follow.
+libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
 # Same feature set as the lockscreen's/panel's `iced` line, for the same
 # reasons: `tokio` gives the app a runtime for the greetd IPC round-trips,
 # the D-Bus (zbus) calls, and the niri-ipc event stream, without spinning up
@@ -76,7 +74,7 @@ serde_json = "1"
 # one-shot derive error would. Options weighed:
 # - `toml` (this pick, resolves **0.9.12**) — gives `toml::Table`/`Value`, the
 #   generic value tree the hand-walk needs. **Pinned at the `0.9` line, not
-#   the newer `1.x`**: `saola-tokens` (via `saola-theme`) already depends on
+#   the newer `1.x`**: `midgard-theme` (via `libmidgard`) already depends on
 #   `toml = "0.9"` and is compiled into this binary regardless, so matching
 #   the line lets Cargo unify onto that one already-resolved crate instead of
 #   building a second major version beside it — `cargo tree -i toml` confirms
