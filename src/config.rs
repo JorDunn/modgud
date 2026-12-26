@@ -56,7 +56,8 @@
 //!   - `hide-users` — empty. An array of usernames to exclude, regardless of
 //!     what `modules::users`' uid/shell filter would otherwise include.
 //!   - `failure-delay` — `2` (seconds). The reveal machine's escalating
-//!     post-failure delay multiplier.
+//!     post-failure delay multiplier. A value above
+//!     [`MAX_FAILURE_DELAY_SECS`] is reduced to it.
 //!   - `state-dir` — `/var/lib/midgard-greeter`. Where the wallpaper cache
 //!     and `state.toml` live; tmpfiles.d creates it, this crate never does
 //!     (see `contrib/tmpfiles.d/midgard-greeter.conf`).
@@ -77,6 +78,8 @@
 //!   defaults for everything.
 //! - **One value is no good** (`show-sessions = "yes"`) → one line that names
 //!   the setting, and the default for that setting only.
+//! - **`failure-delay` is above [`MAX_FAILURE_DELAY_SECS`]** → one line, and
+//!   the limit is used.
 //! - **A `greeter.toml` (or the older `greeter.kdl`) is still there** → never
 //!   read, moved or deleted; one line says where the settings live now. See
 //!   [`leftover_file`].
@@ -100,6 +103,10 @@ const OLD_DIR: &str = "/etc/xdg/midgard";
 const DEFAULT_WALLPAPER: &str = "/usr/share/midgard/wallpaper.png";
 const DEFAULT_SESSION_COMMAND: &str = "niri-session";
 const DEFAULT_FAILURE_DELAY_SECS: u64 = 2;
+/// The largest `failure-delay`, in seconds. The reveal machine multiplies the
+/// delay by up to five, so this is at most a five-minute wait: a slip in the
+/// file must not keep a person out for longer.
+pub const MAX_FAILURE_DELAY_SECS: u64 = 60;
 const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 
 /// The whole `[greeter]` table, resolved to typed values — loaded once at boot
@@ -135,7 +142,8 @@ pub struct GreeterConfig {
     /// top of `modules::users`' own uid/shell filter.
     pub hide_users: Vec<String>,
     /// `failure-delay = N` — seconds, the reveal machine's base post-failure
-    /// delay before a multiplier is applied.
+    /// delay before a multiplier is applied. A loaded value is never above
+    /// [`MAX_FAILURE_DELAY_SECS`].
     pub failure_delay: u64,
     /// `state-dir = "path"` — where the wallpaper cache and `state.toml` are
     /// read/written. Never created by this crate (tmpfiles.d's job).
@@ -297,6 +305,23 @@ impl Table {
         self.read(name, "true or false", Value::as_bool)
     }
 
+    /// `failure-delay`: a number of seconds. One above the limit is not
+    /// replaced by the default but reduced to the limit, which is closer to
+    /// what was asked for, and leaves a warning too.
+    fn read_failure_delay(&mut self) -> Option<u64> {
+        // TOML integers are `i64`; `u64::try_from` rejects a negative one.
+        let seconds = self.read("failure-delay", "a whole number, 0 or more", |value| {
+            u64::try_from(value.as_integer()?).ok()
+        })?;
+        if seconds > MAX_FAILURE_DELAY_SECS {
+            self.warnings.push(format!(
+                "failure-delay {seconds} is more than {MAX_FAILURE_DELAY_SECS} — using \
+                 {MAX_FAILURE_DELAY_SECS}"
+            ));
+        }
+        Some(seconds.min(MAX_FAILURE_DELAY_SECS))
+    }
+
     fn read_path(&mut self, name: &str) -> Option<PathBuf> {
         self.read(name, "a path in quotes", |value| {
             value.as_str().map(PathBuf::from)
@@ -332,12 +357,7 @@ impl From<Table> for GreeterSettings {
                     Some(names.map(str::to_string).collect())
                 })
                 .unwrap_or(default.hide_users),
-            // TOML integers are `i64`; `u64::try_from` rejects a negative one.
-            failure_delay: table
-                .read("failure-delay", "a whole number, 0 or more", |value| {
-                    u64::try_from(value.as_integer()?).ok()
-                })
-                .unwrap_or(default.failure_delay),
+            failure_delay: table.read_failure_delay().unwrap_or(default.failure_delay),
             state_dir: table.read_path("state-dir").unwrap_or(default.state_dir),
         };
         GreeterSettings {
@@ -600,6 +620,41 @@ mod tests {
     fn a_number_that_is_too_big_costs_only_that_setting() {
         assert_costs_only_itself("failure-delay = 99999999999999999999");
         assert_costs_only_itself("hide-users = [99999999999999999999]");
+    }
+
+    /// The delay is multiplied by up to five, so an unlimited one would keep
+    /// a person waiting for ever after a slip in the file.
+    #[test]
+    fn a_failure_delay_above_the_limit_is_reduced_to_it_with_one_warning() {
+        for value in ["61", "3600", "9223372036854775807"] {
+            let (config, problems) = load(format!(
+                "[greeter]\nfailure-delay = {value}\nshow-sessions = true\n"
+            ));
+            assert_eq!(
+                config,
+                GreeterConfig {
+                    failure_delay: 60,
+                    show_sessions: true,
+                    ..GreeterConfig::default()
+                },
+                "{value}"
+            );
+            assert_one_line_with(
+                &problems,
+                &[
+                    "config.toml",
+                    "[greeter]",
+                    "failure-delay",
+                    value,
+                    "using 60",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_delay_at_the_limit_is_taken_as_it_is() {
+        assert_eq!(load_table("failure-delay = 60").failure_delay, 60);
     }
 
     /// The log quotes the bad value, which may be several lines long.

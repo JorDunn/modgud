@@ -336,7 +336,9 @@ Modgud, control who can log in.
 The config key `failure-delay` names, in seconds, how long
 Modgud waits after a wrong password. Its default is `2`.
 Modgud waits longer with each further failure in one startup,
-up to five times the base value.
+up to five times the base value. The largest value is `60`, which
+gives a wait of at most five minutes. Modgud reduces a larger value
+to `60` and writes a warning to its log.
 
 The config key `state-dir` names where Modgud keeps its own state
 file and cached wallpaper. Its default is `/var/lib/midgard-greeter`.
