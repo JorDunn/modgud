@@ -121,11 +121,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iced::widget::{column, container, image, row, stack, text, Space};
+use iced::widget::{column, container, image, row, stack, Space};
 use iced::{window, Center, ContentFit, Element, Fill, Task};
-use midgard::convert::{ui_font_regular, ColorExt};
 use midgard::style::container::{scrim, ScrimKind};
 use midgard::theme::TypeRole;
+use midgard::widget::text::error as error_text;
 use midgard::{style, to_iced_theme, Chrome, Theme};
 
 use backend::{Backend, Step, StepFuture};
@@ -612,10 +612,8 @@ impl Greeter {
         // does not look like a hung, blank screen.
         if let Some(Err(failure)) = &self.backend {
             content = content.push(
-                text(failure.clone())
-                    .font(ui_font_regular(&self.theme))
-                    .size(self.theme.typography.role(TypeRole::Secondary).size)
-                    .color(self.theme.ground(Chrome::Shell).text.secondary.into_iced()),
+                error_text(&self.theme, Chrome::Shell, failure.as_str())
+                    .size(self.theme.typography.role(TypeRole::Secondary).size),
             );
         }
 

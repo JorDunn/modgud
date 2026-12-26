@@ -3,6 +3,9 @@
 //! A theme file can hold any number, and some of them make the renderer panic.
 //! A panic on this surface keeps people from logging in, so these tests draw
 //! every screen with such numbers and look at the result.
+//!
+//! Other tests change one color of the theme and look at which screens change
+//! with it. That shows what is drawn in that color, whatever the theme is.
 
 // Test code, not a runtime path; see `main.rs`'s test module.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -14,10 +17,11 @@ use iced::advanced::widget::{operation, Id, Operation, Tree};
 use iced::advanced::{clipboard, layout, Layout, Renderer as _, Shell};
 use iced::{mouse, window, Color, Event, Font, Pixels, Rectangle, Size};
 use midgard::avatar::Avatar;
-use midgard::theme::Mode;
+use midgard::theme::{Color as ThemeColor, Mode};
 use midgard::Theme;
 
 use crate::backend::{Password, Step};
+use crate::modules::focus::Move;
 use crate::modules::power::PowerAction;
 use crate::modules::reveal::{Choice, Effect, Message, Reveal};
 use crate::modules::session::Session;
@@ -55,6 +59,11 @@ fn every_screen() -> Vec<Screen> {
     let wake = |reveal: &mut Reveal| {
         reveal.update(Message::Woke, now);
     };
+    let tab_to_power = |reveal: &mut Reveal| {
+        wake(reveal);
+        // Back from the first tile, round to the last power button.
+        reveal.update(Message::FocusMoved(Move::Previous), now);
+    };
     let prompt = |reveal: &mut Reveal| {
         wake(reveal);
         let effect = reveal.update(Message::TileChosen(Choice::User(0)), now);
@@ -66,7 +75,20 @@ fn every_screen() -> Vec<Screen> {
         reveal.update(Message::Submitted, now)
     };
 
+    let mut no_greetd = screen("rest, no greetd", &|_| {});
+    no_greetd.greeter.backend = Some(Err("No greetd.".to_string()));
+    let mut crashed = screen("tiles, after a session that crashed", &|_| {});
+    let state = state_file::State {
+        last_session_started_at: Some(0),
+        ..state_file::State::default()
+    };
+    crashed.greeter.reveal = Reveal::new(&GreeterConfig::default(), &state, now, 0);
+    crashed.greeter.reveal.set_users(roster());
+    wake(&mut crashed.greeter.reveal);
+
     vec![
+        no_greetd,
+        crashed,
         screen("rest", &|_| {}),
         screen("rest, a power button armed", &|reveal| {
             reveal.update(Message::PowerChosen(PowerAction::Reboot), now);
@@ -76,6 +98,16 @@ fn every_screen() -> Vec<Screen> {
             reveal.update(Message::PowerFocused(PowerAction::Suspend), now);
         }),
         screen("tiles", &wake),
+        screen("tiles, a power button in keyboard focus", &tab_to_power),
+        screen("rest, after a power button had keyboard focus", &|reveal| {
+            tab_to_power(reveal);
+            reveal.update(Message::Dismissed, now);
+        }),
+        screen("tiles, with an error from greetd", &|reveal| {
+            wake(reveal);
+            let effect = reveal.update(Message::TileChosen(Choice::User(0)), now);
+            answer(reveal, &effect, Step::Unavailable("No.".to_string()), now);
+        }),
         screen("session pills, one focused", &|reveal| {
             wake(reveal);
             reveal.update(Message::SessionChosen(1), now);
@@ -91,6 +123,10 @@ fn every_screen() -> Vec<Screen> {
         screen("waiting for greetd, with a message", &|reveal| {
             let effect = submit(reveal);
             answer(reveal, &effect, Step::Info("Touch it.".to_string()), now);
+        }),
+        screen("waiting for greetd, with an error", &|reveal| {
+            let effect = submit(reveal);
+            answer(reveal, &effect, Step::Error("Expired.".to_string()), now);
         }),
         screen("password rejected", &|reveal| {
             let effect = submit(reveal);
@@ -214,6 +250,93 @@ fn draw(renderer: &mut iced::Renderer, greeter: &Greeter, focused: bool) -> Vec<
     let theme = greeter.theme();
     widget.draw(&tree, renderer, &theme, &style, layout, cursor, &bounds);
     renderer.screenshot(SCREEN, 1.0, Color::BLACK)
+}
+
+/// Whether drawing `greeter` with one color of the theme changed gives another
+/// picture. `color` picks that color.
+fn draws_in(
+    renderer: &mut iced::Renderer,
+    greeter: &mut Greeter,
+    color: fn(&mut Theme) -> &mut ThemeColor,
+) -> bool {
+    // As below, the clock may move on between two drawings, but only once.
+    (0..2).all(|_| {
+        let normal = draw(renderer, greeter, false);
+        let before = *color(&mut greeter.theme);
+        color(&mut greeter.theme).g = !before.g;
+        let changed = draw(renderer, greeter, false);
+        *color(&mut greeter.theme) = before;
+        changed != normal
+    })
+}
+
+/// The names of the screens that draw something in `color`.
+fn screens_with(theme: &Theme, color: fn(&mut Theme) -> &mut ThemeColor) -> Vec<&'static str> {
+    let mut renderer = renderer("tiny-skia");
+    every_screen()
+        .into_iter()
+        .filter_map(|Screen { name, mut greeter }| {
+            greeter.theme = theme.clone();
+            draws_in(&mut renderer, &mut greeter, color).then_some(name)
+        })
+        .collect()
+}
+
+#[test]
+fn errors_and_nothing_else_are_drawn_in_the_danger_color() {
+    let screens = screens_with(&Theme::index(Mode::Light), |t| &mut t.shell.status.danger);
+    assert_eq!(
+        screens,
+        [
+            "rest, no greetd",
+            "tiles, after a session that crashed",
+            "rest, a power button focused, a power error",
+            "tiles, with an error from greetd",
+            "waiting for greetd, with an error",
+            "password rejected",
+        ]
+    );
+}
+
+/// The label under a power button and a message that is not an error are the
+/// only text in this color. No error is, except next to such a label.
+#[test]
+fn information_and_power_labels_are_drawn_in_the_accent_text_color() {
+    let screens = screens_with(&Theme::index(Mode::Light), |t| {
+        &mut t.shell.interaction.accent_text
+    });
+    assert_eq!(
+        screens,
+        [
+            "rest, a power button armed",
+            "rest, a power button focused, a power error",
+            "tiles, a power button in keyboard focus",
+            "rest, after a power button had keyboard focus",
+            "waiting for greetd, with a message",
+        ]
+    );
+}
+
+/// Index draws the ring outside a button and Classic inside it. At rest the
+/// keyboard cannot reach a power button, so none has a ring there, and a
+/// click or the pointer gives it none either.
+#[test]
+fn only_what_has_the_keyboard_focus_has_a_ring() {
+    for theme in [Theme::index(Mode::Light), Theme::classic(Mode::Dark)] {
+        let screens = screens_with(&theme, |t| &mut t.shell.interaction.focus);
+        assert_eq!(
+            screens,
+            [
+                "tiles, after a session that crashed",
+                "tiles",
+                "tiles, a power button in keyboard focus",
+                "tiles, with an error from greetd",
+                "session pills, one focused",
+            ],
+            "{}",
+            theme.id
+        );
+    }
 }
 
 /// libmidgard sets no upper limit on a theme's line height. Nothing on these

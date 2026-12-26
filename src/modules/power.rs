@@ -231,18 +231,19 @@ fn dbus_failure(action: PowerAction, err: &zbus::Error) -> String {
 ///
 /// `emphasized` is what the theme calls `hovered`, widened to cover both of
 /// style guide's "hovered or selected": the caller passes `true` when this
-/// action currently holds the focus ring *or* is the one [`Confirm`] has
+/// action is the keyboard's current choice *or* is the one [`Confirm`] has
 /// armed, so a button that was clicked and then left (mouse moved away,
 /// keyboard elsewhere) still reads as "waiting for a second click" rather
 /// than fading back to 55%.
 ///
-/// The library can also draw a keyboard focus ring round the item. It is not
-/// asked to here: keyboard focus shows as `emphasized`, as it always has.
+/// `focused` draws the theme's focus ring. A ring alone shows no caption, so
+/// the caller passes `emphasized` with it.
 pub fn cluster_item<'a, M: Clone + 'a>(
     t: &Theme,
     action: PowerAction,
     caption: &'a str,
     emphasized: bool,
+    focused: bool,
     on_press: Option<M>,
 ) -> Element<'a, M> {
     bare_icon_item(
@@ -251,7 +252,7 @@ pub fn cluster_item<'a, M: Clone + 'a>(
         action.glyph(),
         caption,
         emphasized,
-        false,
+        focused,
         on_press,
     )
 }
@@ -392,7 +393,7 @@ mod tests {
         ))
         .expect("the software renderer needs no display");
 
-        let mut item: Element<'_, ()> = cluster_item(theme, action, caption, true, Some(()));
+        let mut item: Element<'_, ()> = cluster_item(theme, action, caption, true, true, Some(()));
         let mut tree = Tree::new(item.as_widget());
         let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 600.0));
         let node = item.as_widget_mut().layout(&mut tree, &renderer, &limits);
