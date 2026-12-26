@@ -22,6 +22,7 @@ use crate::modules::power::PowerAction;
 use crate::modules::reveal::{Choice, Effect, Message, Reveal};
 use crate::modules::session::Session;
 use crate::modules::users::{Roster, User};
+use crate::system_theme::tests::Machine;
 use crate::{state_file, Greeter, GreeterConfig};
 
 /// The made-up screen. Big enough for every part of the layout.
@@ -231,5 +232,39 @@ fn a_huge_line_height_does_not_change_any_screen() {
             draw(&mut renderer, &greeter, true) == normal
         });
         assert!(same, "{name} changed");
+    }
+}
+
+/// The corners and lines that a theme file sets and these screens draw.
+fn theme_with(radius: &str, control: &str, ring: &str, offset: &str) -> String {
+    format!(
+        "[geometry.radius]\navatar = {radius}\ncontrol = {radius}\nrow = {radius}\n\
+         tile = {radius}\n[geometry.stroke]\nhairline = {control}\n\
+         control_border = {control}\nring = {ring}\nring_offset = {offset}\n"
+    )
+}
+
+/// The software renderer panics on some corners and lines. Whatever a theme
+/// file asks for, the theme that comes out of loading it must draw. The first
+/// two are refused; the others are the ends of what is accepted.
+#[test]
+fn no_corner_or_line_in_a_theme_file_makes_a_screen_panic() {
+    let machine = Machine::new("draw");
+    let mut renderer = renderer("tiny-skia");
+    let mut screens = every_screen();
+    for (extra, id) in [
+        (theme_with("-inf", "1", "2", "2"), "index"),
+        (theme_with("-3.4e38", "1", "2", "2"), "index"),
+        (theme_with("0", "-inf", "0", "-inf"), "mine"),
+        (theme_with("inf", "24", "24", "64"), "mine"),
+    ] {
+        machine.select_index_with(&extra);
+        let (theme, _) = machine.load();
+        for Screen { greeter, .. } in &mut screens {
+            greeter.theme = theme.clone();
+            draw(&mut renderer, greeter, true);
+            draw(&mut renderer, greeter, false);
+        }
+        assert_eq!(theme.id.as_str(), id, "{extra}");
     }
 }

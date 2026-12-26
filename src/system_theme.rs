@@ -25,6 +25,10 @@
 //!   `theme.toml` asks for. That includes a text size that is not a number
 //!   above 0 and at most 200 px, which the library refuses because the text
 //!   engine would panic or hang on it.
+//! - The library does not check the corners and lines in `[geometry]`. A
+//!   radius of `-inf` makes iced's software renderer panic, and a line that is
+//!   too thick hides the password field. [`undrawable`] refuses those, with the
+//!   same result: Index, in the same mode.
 //!
 //! No `theme.toml` at all is normal and logs nothing: the look is then the
 //! library's own default, Index in light mode.
@@ -80,7 +84,57 @@ fn load_from(process: &Env) -> (Theme, Option<String>) {
             one_line(&err)
         )
     });
+    if let Some(problem) = undrawable(&loaded.theme) {
+        let problem = format!(
+            "the theme \"{}\" cannot be used ({problem}) — using Index",
+            selection.theme
+        );
+        return (Theme::index(loaded.theme.mode), Some(problem));
+    }
     (loaded.theme, unreadable.or(refused))
+}
+
+/// The thickest line that leaves the text in the password field readable.
+const MAX_LINE: f32 = 24.0;
+
+/// The widest gap around a power button that leaves all three on the screen.
+const MAX_RING_OFFSET: f32 = 64.0;
+
+/// What is wrong with the first corner or line that the greeter cannot draw.
+///
+/// Only the numbers that the login screen uses are here. When a screen starts
+/// to use another one, add it. A `NaN` is in no range, so it is always refused.
+/// The odd values that do draw well are allowed: an endless radius is a full
+/// round, a border below 0 is no border, and a ring offset below 0 puts the
+/// ring inside, as Classic does.
+fn undrawable(theme: &Theme) -> Option<String> {
+    let (radius, stroke) = (&theme.geometry.radius, &theme.geometry.stroke);
+    let corner = 0.0..=f32::INFINITY;
+    let border = f32::NEG_INFINITY..=MAX_LINE;
+    [
+        ("radius.avatar", radius.avatar, corner.clone()),
+        ("radius.control", radius.control, corner.clone()),
+        ("radius.row", radius.row, corner.clone()),
+        ("radius.tile", radius.tile, corner),
+        ("stroke.hairline", stroke.hairline, border.clone()),
+        ("stroke.control_border", stroke.control_border, border),
+        // Also the space inside a power button, so not below 0.
+        ("stroke.ring", stroke.ring, 0.0..=MAX_LINE),
+        (
+            "stroke.ring_offset",
+            stroke.ring_offset,
+            f32::NEG_INFINITY..=MAX_RING_OFFSET,
+        ),
+    ]
+    .into_iter()
+    .find(|(_, value, range)| !range.contains(value))
+    .map(|(key, value, range)| {
+        format!(
+            "geometry.{key} is {value}, not from {} to {}",
+            range.start(),
+            range.end()
+        )
+    })
 }
 
 /// Only the variables that name system folders. Everything else is left
@@ -122,7 +176,7 @@ fn one_line(err: &ThemeError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     // Test code, not a runtime path; see `main.rs`'s test module.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -132,10 +186,10 @@ mod tests {
 
     /// A temporary folder that holds a whole made-up machine: `etc` and
     /// `share` are its system folders, `user` is somebody's home.
-    struct Machine(PathBuf);
+    pub struct Machine(PathBuf);
 
     impl Machine {
-        fn new(label: &str) -> Machine {
+        pub fn new(label: &str) -> Machine {
             let name = format!("modgud-test-theme-{}-{label}", std::process::id());
             let root = std::env::temp_dir().join(name);
             std::fs::remove_dir_all(&root).ok();
@@ -155,7 +209,7 @@ mod tests {
         }
 
         /// A system theme that is Index plus `extra`, selected in dark mode.
-        fn select_index_with(&self, extra: &str) {
+        pub fn select_index_with(&self, extra: &str) {
             self.write("share/midgard/themes/mine.toml", child("mine", extra));
             self.select("theme = \"mine\"\nmode = \"dark\"\n");
         }
@@ -173,7 +227,7 @@ mod tests {
             }
         }
 
-        fn load(&self) -> (Theme, Option<String>) {
+        pub fn load(&self) -> (Theme, Option<String>) {
             load_from(&self.env())
         }
     }
@@ -331,6 +385,50 @@ mod tests {
             let (theme, problem) = machine.load();
             assert_look(&theme, "index", Mode::Dark);
             assert_one_line_with(problem, "type.metrics.line_height");
+        }
+    }
+
+    #[test]
+    fn a_corner_or_line_that_cannot_be_drawn_gives_index_and_one_line() {
+        let machine = Machine::new("geometry");
+        let below_zero = ["nan", "-inf", "-3.4e38", "-0.5"].as_slice();
+        let too_thick = ["nan", "inf", "3.4e38", "24.5"].as_slice();
+        for (key, values) in [
+            ("radius.avatar", below_zero),
+            ("radius.control", below_zero),
+            ("radius.row", below_zero),
+            ("radius.tile", below_zero),
+            ("stroke.hairline", too_thick),
+            ("stroke.control_border", too_thick),
+            ("stroke.ring", too_thick),
+            ("stroke.ring", below_zero),
+            ("stroke.ring_offset", &["nan", "inf", "3.4e38", "64.5"]),
+        ] {
+            for value in values {
+                machine.select_index_with(&format!("geometry.{key} = {value}\n"));
+                let (theme, problem) = machine.load();
+                assert_look(&theme, "index", Mode::Dark);
+                assert_eq!(theme, Theme::index(Mode::Dark), "{key} = {value}");
+                assert_one_line_with(problem, &format!("geometry.{key}"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_odd_corner_or_line_that_can_be_drawn_is_kept() {
+        let machine = Machine::new("odd-geometry");
+        for line in [
+            "radius = { avatar = 0, control = 999, row = 1e30, tile = inf }",
+            "stroke = { hairline = -1, control_border = 0, ring = 0, ring_offset = -2 }",
+            "stroke = { hairline = 24, control_border = 24, ring = 24, ring_offset = 64 }",
+            // Nothing on the login screen draws these.
+            "radius = { popover = -inf, window = nan }",
+            "stroke = { window_border = inf, rule_strong = -1 }",
+        ] {
+            machine.select_index_with(&format!("[geometry]\n{line}\n"));
+            let (theme, problem) = machine.load();
+            assert_look(&theme, "mine", Mode::Dark);
+            assert_eq!(problem, None);
         }
     }
 
