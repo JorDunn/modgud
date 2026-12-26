@@ -145,6 +145,10 @@ mod state_file;
 mod system_theme;
 mod wallpaper;
 
+/// Draws every screen without a display, to test what a theme can do to it.
+#[cfg(test)]
+mod screen_tests;
+
 /// The scripted greetd server (`src/bin/fake-greetd.rs`). Compiled into this
 /// binary **only under `cfg(test)`** so `greetd.rs`'s tests can drive a real
 /// socket conversation, and so the shipped greeter carries no scripted-auth
@@ -831,7 +835,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-    use midgard::theme::Mode;
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir =
@@ -918,71 +921,6 @@ mod tests {
         // The cancel's round trip and the focus. iced shows how many pieces of
         // work a task has, not what they are.
         assert_eq!(task.units(), 2, "the focus task is missing");
-    }
-
-    // ---- The theme on screen ---------------------------------------------
-
-    /// The side of the made-up screen the tests below draw on.
-    const SCREEN: u32 = 800;
-
-    /// Draws the whole screen with the software renderer, which needs no
-    /// display, and returns its pixels.
-    fn draw(greeter: &Greeter) -> Vec<u8> {
-        use iced::advanced::renderer::{self, Headless};
-        use iced::advanced::{layout, widget::Tree, Layout, Renderer as _};
-        use iced::{mouse, Font, Pixels, Rectangle, Size};
-
-        let mut renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
-            Font::DEFAULT,
-            Pixels(16.0),
-            Some("tiny-skia"),
-        ))
-        .expect("the software renderer needs no display");
-        let room = Size::new(SCREEN as f32, SCREEN as f32);
-        let bounds = Rectangle::with_size(room);
-
-        let mut view = greeter.view();
-        let mut tree = Tree::new(&view);
-        let limits = layout::Limits::new(Size::ZERO, room);
-        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
-        renderer.reset(bounds);
-        view.as_widget().draw(
-            &tree,
-            &mut renderer,
-            &greeter.theme(),
-            &renderer::Style {
-                text_color: iced::Color::BLACK,
-            },
-            Layout::new(&node),
-            mouse::Cursor::Unavailable,
-            &bounds,
-        );
-        renderer.screenshot(Size::new(SCREEN, SCREEN), 1.0, iced::Color::BLACK)
-    }
-
-    /// libmidgard sets no upper limit on a theme's line height. Nothing on
-    /// this screen uses it, so even a huge one must change nothing. If this
-    /// fails, something started to use it, and it needs a limit in
-    /// `system_theme.rs`.
-    #[test]
-    fn a_huge_line_height_does_not_change_the_screen() {
-        use modules::reveal::Message as RevealMessage;
-
-        let (mut greeter, _) = Greeter::boot();
-        for awake in [false, true] {
-            if awake {
-                let _ = greeter.update(Message::Reveal(RevealMessage::Woke));
-            }
-            // The clock on the screen may move on between two drawings, so
-            // compare within one minute; it can only move on once.
-            let same = (0..2).any(|_| {
-                greeter.theme = Theme::index(Mode::Light);
-                let normal = draw(&greeter);
-                greeter.theme.typography.line_height = f32::MAX;
-                draw(&greeter) == normal
-            });
-            assert!(same, "the screen changed (awake: {awake})");
-        }
     }
 
     // ---- H-1: the exit-code invariant, at the process level -------------

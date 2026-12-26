@@ -647,6 +647,13 @@ impl Reveal {
         }
     }
 
+    /// Offers these sessions as pills, whatever is installed on the machine.
+    #[cfg(test)]
+    pub fn set_sessions(&mut self, sessions: Vec<session::Session>) {
+        self.show_sessions = true;
+        self.sessions = session::List { sessions };
+    }
+
     /// Replaces the roster wholesale when `modules::users::discover`'s task
     /// resolves.
     pub fn set_users(&mut self, users: Roster) {

@@ -56,6 +56,7 @@ src/
 ├── wallpaper.rs        # decode, downscale, cache under the state folder
 ├── state_file.rs       # state.toml, read and atomic write
 ├── system_theme.rs     # theme.toml and theme files → the Midgard Theme
+├── screen_tests.rs     # tests that draw every screen without a display
 ├── fake_server.rs      # the scripted greetd server, shared by the tests and fake-greetd
 ├── bin/fake-greetd.rs  # command line around fake_server.rs
 └── modules/
