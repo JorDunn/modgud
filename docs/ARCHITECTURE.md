@@ -23,6 +23,7 @@ Binding. Each row is the current behavior.
 | Window | One plain iced 0.14 window. Both the window settings and a niri rule on the app ID `io.nodetwo.Midgard.Greeter` make it fullscreen. No session lock, no layer shell. Close requests are ignored. |
 | Displays | The window opens on one output, which niri picks. The others show the background color in the greeter's niri config, a dark `#0C0A00` whatever the theme is (see "Recorded deviations"). Scaling is iced's job; the laptop lid is niri's. |
 | Sessions | One session by default, from `session-command` (`niri-session`). With `show-sessions = true`, the list comes from `/usr/share/wayland-sessions/*.desktop`, and falls back to `session-command` when that yields nothing. Session pills show only while picking a user, and only when there is more than one session. |
+| Session commands | `Exec` follows the quoting, escaping and field code rules of [Desktop Entry Specification 1.5](https://specifications.freedesktop.org/desktop-entry/1.5/exec-variables.html); `session-command` follows the quoting rules only. A file whose `Exec` cannot be parsed is skipped with a warning; such a `session-command` gives way to the default. Each argument is quoted for the shell greetd runs it with. |
 | Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. `show-user-list = false` (default `true`) hides every tile. With no tiles to show, for that reason or any other, the username field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
 | User discovery | AccountsService on the system bus. On any failure, the whole list comes from `/etc/passwd` instead. |
 | Avatars | The AccountsService icon, then `~/.face`, then an initials disc. File size, decoded dimensions and decoder memory are all capped, because this reads user-supplied files before login. |
@@ -291,9 +292,10 @@ Binding. A change that breaks one of these is a security defect.
     image for the two screens to match.
 -   **AccountsService is not running on the development machine**, so only the
     `/etc/passwd` path is exercised there. That path cannot see locked accounts.
--   **Session commands are split on whitespace only.**
-    [#5](https://github.com/JorDunn/modgud/issues/5) covers quoting and field
-    codes.
+-   **greetd runs the session command through `sh -c`.** It joins the argument
+    list with spaces, so `session::Session::start_command` quotes each argument.
+    A greetd that runs the list directly would pass those quotes on to the
+    program.
 -   **Some password copies are out of reach**: iced's text field and the
     serializer inside `greetd_ipc` free theirs without wiping them.
 -   **Nothing reads the exit code yet.** The niri config quits either way.

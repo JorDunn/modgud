@@ -286,12 +286,30 @@ set `wallpaper`.
 
 The config key `session-command` names the command Modgud hands to
 greetd. Its default is `niri-session`. Modgud uses this command
-when `show-sessions` is off, or when a session names no command of its
-own.
+when `show-sessions` is off, or when it finds no session file that it can
+use.
+
+Spaces separate the arguments. Put quotes around an argument that has a
+space in it. TOML has quotes of its own, so the simplest way is to write the
+value between single quotes:
+
+```toml
+session-command = 'niri --session --config "/etc/greetd/my niri.kdl"'
+```
+
+Modgud expands nothing: `$HOME`, `~`, `*`, `|` and `>` reach the program as
+they are written. For those, ask for a shell:
+`session-command = 'sh -c "exec niri-session > /tmp/niri.log"'`. If Modgud
+cannot read the command (a quote is not closed, say), it writes a warning to
+its log and uses the default.
 
 The config key `show-sessions` turns the row of session pills on or off.
 Its default is `false`. When on, Modgud reads
-`/usr/share/wayland-sessions/*.desktop` for the session list.
+`/usr/share/wayland-sessions/*.desktop` for the session list. It reads each
+`Exec` line by the quoting and escaping rules of the
+[Desktop Entry Specification](https://specifications.freedesktop.org/desktop-entry/1.5/exec-variables.html)
+and removes field codes such as `%U`. It skips a file whose `Exec` line it
+cannot read, and writes a warning to its log.
 
 The config key `show-user-list` turns the row of user tiles on or off. Its
 default is `true`. A "Not listed?" entry is always present. You can

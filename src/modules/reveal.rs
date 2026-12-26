@@ -1106,7 +1106,7 @@ impl Reveal {
         if session.exec.is_empty() {
             return self.cancel_with(now, NO_SESSION_COMMAND.to_string());
         }
-        let cmd = session.exec.clone();
+        let cmd = session.start_command();
         let env = vec![
             "XDG_SESSION_TYPE=wayland".to_string(),
             format!("XDG_CURRENT_DESKTOP={}", session.xdg_current_desktop()),
@@ -3124,6 +3124,26 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// greetd reads the command with a shell, so what goes out is quoted for
+    /// one (`session::Session::start_command`).
+    #[tokio::test]
+    async fn hand_off_quotes_an_argument_with_a_space_for_greetds_shell() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.reveal.sessions = two_sessions();
+        for session in &mut harness.reveal.sessions.sessions {
+            session.exec = vec!["run".to_string(), "a b".to_string()];
+        }
+
+        harness.choose_first_user().await;
+        harness.type_and_submit(PASSWORD).await;
+
+        let calls = harness.calls();
+        let Some(Call::StartSession { cmd, .. }) = calls.last() else {
+            panic!("no start_session: {calls:?}");
+        };
+        assert_eq!(cmd, &["run", "'a b'"]);
     }
 
     #[tokio::test]
