@@ -1,5 +1,5 @@
-//! The greeter's centred clock + date (style guide §7 "Greeter": "Wallpaper
-//! | Identical to lock plus a user list and a session list ..."). A direct
+//! The greeter's centred clock + date (style guide §7 "Greeter": "The lock
+//! screen without temperature. ..."). A direct
 //! port of saola-lockscreen's `modules::clock` — same stateless-module
 //! shape, same minute-aligned `subscription()`, same testability rule:
 //! `view` reads `Local::now()` once per render and hands the timestamp to a
@@ -15,16 +15,15 @@
 //!
 //! # Type choices
 //!
-//! - **Clock**: the `Clock` type role's size (168px), the display (serif)
-//!   face at its `weight.display` — tabular numerals are free (IBM Plex's
-//!   lining figures are already fixed-width; see libmidgard's
+//! - **Clock**: the `Clock` type role's size (168px), the display face
+//!   (a serif in Classic) at its `weight.display` — tabular numerals are
+//!   free (IBM Plex's lining figures are already fixed-width; see libmidgard's
 //!   `docs/decisions/tabular-numerals.md`).
 //! - **Date**: the `Date` type role's size (22px), so the lockscreen and this
 //!   greeter agree on the number rather than each hand-picking one. Only the
 //!   *size* comes from the role: Classic now sets that role in the UI (sans)
-//!   face, and this line keeps the clock's display (serif) face, as it always
-//!   had. At `text.secondary` (de-emphasized, unlike the clock's
-//!   full-emphasis `text.primary`) — a quiet companion line, not a second
+//!   face, and this line keeps the clock's display face, as it always had.
+//!   At `text.secondary` (de-emphasized, unlike the clock's full-emphasis `text.primary`) — a quiet companion line, not a second
 //!   focal point.
 //! - **Date format**: `"%a %d %b"` — reused verbatim from the panel's clock
 //!   module and the lockscreen's own date line, so all three surfaces agree.

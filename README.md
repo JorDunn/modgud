@@ -10,7 +10,7 @@ a clock and a date, on the theme's plain background or on your own wallpaper.
 Unlike the lock screen, it shows no temperature, as the style guide asks.
 Below the clock and date, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
-Every color and size comes from saola-theme, at
+Every color and size comes from libmidgard, at
 https://github.com/JorDunn/libmidgard. Modgud sets no color or
 size of its own. The one exception is the background in the niri config it
 ships, because niri cannot read the theme.
@@ -337,7 +337,7 @@ reads nothing from `/etc/saola/`, the folder of the versions named
 saola-greeter. The variable `$MIDGARD_GREETER_CONFIG` has no effect any
 more.
 
-## Known differences from the style guide
+## Known limits
 
 Modgud has no screen-reader support yet. Modgud supports a
 full keyboard-only path, with a visible focus ring on every control.
@@ -358,17 +358,19 @@ screen's own config.
 
 ## Docs
 
-The file `docs/SAOLA-STYLE-GUIDE.md` is the Midgard design system's own
-style guide. This file is the source for every color, size, and layout
-rule Modgud follows. Section 7 of that file, named "Greeter",
-covers this screen.
+The [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/MIDGARD-STYLE-GUIDE.md)
+is the source for every color, size, and layout rule Modgud follows. The
+"Greeter" row of section 7, "Surface inventory", covers this screen. Its
+companion, [TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/TOUCH.md),
+covers touch. Both links point at the libmidgard release Modgud builds
+against.
 
 The file `docs/ARCHITECTURE.md` describes how Modgud is built, and the
 rules a change must keep.
 
 ## Credits
 
-saola-theme, at https://github.com/JorDunn/libmidgard, is the design
+libmidgard, at https://github.com/JorDunn/libmidgard, is the design
 system Modgud takes every color, size, and font choice from.
 
 saola-lockscreen, at https://github.com/JorDunn/saola-lockscreen, is the

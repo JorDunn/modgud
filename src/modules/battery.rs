@@ -19,9 +19,9 @@
 //!
 //! # Design language
 //!
-//! Same one rule as the panel: terracotta (`interaction.accent_text`) is
-//! reserved for the *live* state — charging — and even then it's a small
-//! accent, not a flood; everything else is a plain ivory (`text.primary`)
+//! `interaction.accent_text` is reserved for the *live* state — charging —
+//! (`docs/ARCHITECTURE.md`, "Decisions", Battery row), and even then it's a
+//! small accent, not a flood; everything else is a plain `text.primary`
 //! glyph and label. No third treatment, no green/red battery colors. If no
 //! battery is present — or UPower isn't on the bus at all — the module
 //! renders nothing and the greeter carries on (the same "quiet until proven
@@ -46,7 +46,7 @@ pub enum Message {
 }
 
 /// UPower's `State` value for "charging" (the only state that earns the
-/// terracotta accent — everything else is "at rest", ivory).
+/// accent color — everything else is "at rest", `text.primary`).
 const UPOWER_STATE_CHARGING: u32 = 1;
 
 /// A zbus proxy for UPower's aggregate battery.
@@ -89,7 +89,7 @@ pub struct Battery {
     /// Charge level, 0.0–100.0 (as UPower reports it).
     percentage: f64,
     /// True while on AC and charging — the module's "live" state, and the
-    /// only thing that earns the terracotta accent.
+    /// only thing that earns the accent color.
     charging: bool,
     /// False when there is no battery (or none known yet) — renders
     /// nothing.
@@ -105,8 +105,8 @@ impl Battery {
             return Space::new().into();
         }
 
-        // Terracotta *accent* while charging (live), plain ivory at rest —
-        // see the module doc comment's "one rule". The bolt glyph
+        // Accent color while charging (live), `text.primary` at rest — see
+        // the module doc comment's "Design language". The bolt glyph
         // ([`battery_icon`]) already tells the state apart on shape alone,
         // so the accent is reinforcement, not the only signal.
         let ground = theme.ground(Chrome::Shell);
@@ -207,7 +207,7 @@ async fn watch_upower(sender: &mut mpsc::Sender<Message>) -> zbus::Result<()> {
 
 /// UPower `State` → is the battery charging? (1 = charging.) Everything
 /// else — discharging (2), unknown (0), fully-charged (4), ... — is "at
-/// rest" per the one rule: only *live* gets the terracotta accent.
+/// rest": only *live* gets the accent color.
 ///
 /// Pure function, unit-tested below; the D-Bus plumbing above is not.
 fn is_charging(state: u32) -> bool {

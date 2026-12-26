@@ -14,7 +14,7 @@ technical_nouns:
     approved_meaning: The Midgard session locker, the closest sibling project to this one.
   - word: saola-panel
     approved_meaning: The Midgard status bar, the source of this project's battery-reading code.
-  - word: saola-theme
+  - word: libmidgard
     approved_meaning: The Midgard design-system crate that supplies colors, sizes, and font tokens.
   - word: niri
     approved_meaning: The niri Wayland compositor this project runs under.
@@ -155,7 +155,7 @@ technical_nouns:
   - word: readme.md
     approved_meaning: This project's own top-level readme file name.
   - word: style guide
-    approved_meaning: docs/SAOLA-STYLE-GUIDE.md, the Midgard design system's own written design rules.
+    approved_meaning: MIDGARD-STYLE-GUIDE.md in libmidgard, the Midgard design system's own written design rules.
   - word: release
     approved_meaning: A copy of this project's own program, built for shipping.
     inflections: [releases]
@@ -209,7 +209,7 @@ technical_nouns:
   - word: GREETD_SOCK=/tmp
     approved_meaning: Part of a shell command line that sets GREETD_SOCK to a /tmp path.
   - word: GUIDE.md
-    approved_meaning: Part of the file name SAOLA-STYLE-GUIDE.md.
+    approved_meaning: Part of the file name MIDGARD-STYLE-GUIDE.md.
   - word: Matching
     approved_meaning: Being the same as another named thing.
   - word: Order
@@ -289,7 +289,7 @@ technical_nouns:
   - word: dependency
     approved_meaning: Outside code or a network call a program relies on.
   - word: design
-    approved_meaning: The visual and structural choices behind a project, such as saola-theme's own.
+    approved_meaning: The visual and structural choices behind a project, such as libmidgard's own.
   - word: desktop
     approved_meaning: Part of the term desktop environment, such as Midgard itself.
   - word: dev
@@ -317,7 +317,7 @@ technical_nouns:
   - word: focus
     approved_meaning: The on-screen ring that marks the active control.
   - word: font
-    approved_meaning: The typeface a design system such as saola-theme names for on-screen text.
+    approved_meaning: The typeface a design system such as libmidgard names for on-screen text.
   - word: further
     approved_meaning: Later, or in addition to what came before.
   - word: future
@@ -347,7 +347,7 @@ technical_nouns:
   - word: https://github.com/JorDunn/saola-panel
     approved_meaning: The web address of the saola-panel project.
   - word: https://github.com/JorDunn/libmidgard
-    approved_meaning: The web address of the saola-theme project.
+    approved_meaning: The web address of the libmidgard project.
   - word: image
     approved_meaning: A picture file, such as a wallpaper.
   - word: info
@@ -567,7 +567,7 @@ technical_nouns:
   - word: text
     approved_meaning: The words shown on screen or written in a file.
   - word: theme
-    approved_meaning: Part of the project name saola-theme.
+    approved_meaning: Part of the library name midgard-theme.
   - word: throwaway
     approved_meaning: Made to be used once, then discarded, such as a test niri instance.
   - word: tile

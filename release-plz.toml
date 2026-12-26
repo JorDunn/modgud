@@ -10,17 +10,17 @@
 # Not published to crates.io.
 publish = false
 # Pre-1.0, `feat:` bumps the minor (0.1 -> 0.2), not the patch — matches
-# saola-theme's and saola-panel's versioning so a feature release reads the
+# libmidgard's and saola-panel's versioning so a feature release reads the
 # same across repos.
 features_always_increment_minor = true
 # NOTE (copied verbatim from the panel — the same failure mode applies here):
 # release-plz's default version detection asks crates.io for the current
 # released version — for an unpublished crate that can never bump past the
-# first release (it concludes "already up-to-date" forever; see saola-theme
-# commit 957ee68 for the full failure). saola-theme fixed this with
+# first release (it concludes "already up-to-date" forever; see libmidgard
+# commit 957ee68 for the full failure). libmidgard fixed this with
 # `git_only = true`, but that mode runs `cargo package --workspace` at the
-# last tag, which would fail here too: this crate's saola-theme *git*
-# dependency can't be packaged while saola-theme is unpublished. This repo's
+# last tag, which would fail here too: this crate's libmidgard *git*
+# dependency can't be packaged while libmidgard is unpublished. This repo's
 # release-pr CI job follows the panel's fix: check out the latest tag and
 # pass it as `--registry-manifest-path`, rather than ever running
 # `cargo package` (see `.github/workflows/release-plz.yml`).

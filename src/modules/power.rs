@@ -39,8 +39,9 @@
 //! # The icons and the item recipe come from `libmidgard`
 //!
 //! [`cluster_item`] is a thin wrapper over `midgard::widget::bare_icon_item`
-//! (style guide's "bare-icon menu": ivory at 55% at rest, the accent color
-//! hovered/selected, one reserved caption slot per item) that only maps a
+//! (style guide §8 "Bare-icon menu": `text.tertiary` at rest,
+//! `interaction.accent_text` when hovered or chosen, one reserved label block
+//! per item) that only maps a
 //! [`PowerAction`] to its glyph and documents what "emphasized" means for this
 //! cluster.
 //!
@@ -80,8 +81,8 @@ pub const ALL: [PowerAction; 3] = [
 ];
 
 impl PowerAction {
-    /// The "one shared label" caption (style guide §7) while the button is
-    /// merely hovered or keyboard-focused — not yet armed.
+    /// The label under the button (style guide §8, "Bare-icon menu") while
+    /// the button is merely hovered or keyboard-focused — not yet armed.
     pub fn label(self) -> &'static str {
         match self {
             PowerAction::PowerOff => "Shut down",
@@ -230,11 +231,11 @@ fn dbus_failure(action: PowerAction, err: &zbus::Error) -> String {
 /// bare_icon_item` over this action's glyph.
 ///
 /// `emphasized` is what the theme calls `hovered`, widened to cover both of
-/// style guide's "hovered or selected": the caller passes `true` when this
+/// style guide §8's "hovered" and "chosen": the caller passes `true` when this
 /// action is the keyboard's current choice *or* is the one [`Confirm`] has
 /// armed, so a button that was clicked and then left (mouse moved away,
 /// keyboard elsewhere) still reads as "waiting for a second click" rather
-/// than fading back to 55%.
+/// than fading back to the resting `text.tertiary` tint.
 ///
 /// `focused` draws the theme's focus ring. A ring alone shows no caption, so
 /// the caller passes `emphasized` with it.

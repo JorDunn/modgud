@@ -27,7 +27,7 @@ license=('MIT OR Apache-2.0')
 # would show.
 depends=('gcc-libs' 'glibc' 'libxkbcommon' 'wayland' 'vulkan-icd-loader'
          'greetd' 'niri' 'swayidle')
-# git: the saola-theme dependency is a git dependency (pinned to a release
+# git: the libmidgard dependency is a git dependency (pinned to a release
 # tag in Cargo.toml), so `cargo fetch` needs git available.
 makedepends=('cargo' 'git')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

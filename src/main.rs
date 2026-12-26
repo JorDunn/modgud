@@ -45,7 +45,7 @@
 //! **Layering**, back to front: an unconditional container in the theme's
 //! plain background color (the wallpaper's fallback — if `self.wallpaper` is
 //! `None`, or the image layer above it draws nothing, the color shows through
-//! with no `if`/`else` needed here), the wallpaper image when loaded (`ContentFit::Cover`), the §2
+//! with no `if`/`else` needed here), the wallpaper image when loaded (`ContentFit::Cover`), the §7
 //! lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake` once the
 //! reveal machine is awake), the centred clock/date column (`modules::clock`)
 //! plus the reveal surface and the backend-error message when present, and the
@@ -593,8 +593,9 @@ impl Greeter {
             .spacing(self.theme.sizes.popover_padding);
 
         // The awake surface: tiles, the chosen account, greetd's question
-        // and the message line. Nothing at rest — §7 shows the clock and
-        // date and nothing else until the first key or click.
+        // and the message line. Nothing at rest: this column shows only the
+        // clock and date until the first key or click
+        // (`docs/ARCHITECTURE.md`, "Decisions", Reveal row).
         if self.reveal.is_awake() {
             content = content.push(self.reveal.view(&self.theme).map(Message::Reveal));
         }
@@ -632,7 +633,7 @@ impl Greeter {
                     .content_fit(ContentFit::Cover),
             );
         }
-        // §2's two lock/greeter scrims: `LockRest` at rest (strong enough for
+        // §7's two lock/greeter scrims: `LockRest` at rest (strong enough for
         // the clock to stay readable on any wallpaper), `LockAwake` once
         // anything is asked of the user.
         let scrim_kind = if self.reveal.is_awake() {

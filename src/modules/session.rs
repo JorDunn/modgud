@@ -1,6 +1,6 @@
 //! Session selection: what command `Backend::start_session` runs, and the
-//! session-pill row style guide §7 draws below the field ("a session list
-//! as ivory pills below the field").
+//! session-pill row for style guide §7's "Session choices only when
+//! configured and more than one session is installed".
 //!
 //! Two sources feed one [`List`] (mirroring `modules::users`' "two
 //! discovery paths, one pipeline" shape):
