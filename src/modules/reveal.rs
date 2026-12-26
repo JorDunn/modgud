@@ -1103,13 +1103,10 @@ impl Reveal {
 
     /// The session is configured: record the start and hand off to greetd.
     ///
-    /// **Deliberately does not touch [`Self::message`].** Unlike every
-    /// other transition in this module, the `Starting` surface is not the
-    /// message line at all — it is [`Self::starting_view`]'s dedicated
-    /// `Title` text (style guide §1). Leaving `message` as it was
-    /// (cleared, in every real path here — `submit`/`step_while_answering`
-    /// already cleared it before `Step::Success` could arrive) keeps the
-    /// two rendering paths from ever fighting over the same line.
+    /// Clears [`Self::message`]: the view draws that line under
+    /// [`Self::starting_view`]'s title too, and whatever is still there is
+    /// about the login so far. With no failure delay, that can be "Incorrect
+    /// password." when greetd accepts the retry without a question.
     fn hand_off(&mut self, now: Instant) -> Effect {
         // An out-of-range `selected_session` (an empty list, or a stale
         // index) reads the same as "nothing configured" — `NO_SESSION_
@@ -1137,6 +1134,7 @@ impl Reveal {
 
         self.clear_secret();
         self.prompt = None;
+        self.message = None;
         self.state = State::Starting;
         self.last_activity = now;
 
@@ -1243,7 +1241,8 @@ impl Reveal {
     ///
     /// A countdown line goes away with its countdown. With no failure delay the
     /// line is all the user has been told, and it would be gone before it could
-    /// be read, so it stays until the user types, as other lines do.
+    /// be read, so it stays until the user types, as other lines do, or until
+    /// greetd says something else or accepts the login.
     fn retry(&mut self, now: Instant) -> Effect {
         self.delay_until = None;
         let Some(username) = self.username.clone() else {
@@ -5281,6 +5280,19 @@ mod tests {
                 .update(Message::TileChosen(Choice::User(1)), harness.now);
             answer_with(&mut harness, a_question());
             assert!(!ring_shows(&harness.reveal));
+        }
+    }
+
+    /// greetd may accept the retry without a question. The line about the old
+    /// password must not sit under "Starting niri…".
+    #[tokio::test]
+    async fn a_retry_that_needs_no_password_starts_with_no_failure_line() {
+        for delay in [0, 2] {
+            let mut harness = refused(delay).await;
+            end_the_delay(&mut harness);
+            answer_with(&mut harness, Step::Success);
+            assert_eq!(harness.reveal.state, State::Starting);
+            assert_eq!(harness.reveal.message_line(), None, "delay {delay}");
         }
     }
 
