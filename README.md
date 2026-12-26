@@ -302,10 +302,14 @@ Outside quotes, a backslash makes the next character an ordinary one, so
 
 Modgud expands nothing: `$HOME`, `~`, `*`, `|` and `>` reach the program as
 they are written. For those, ask for a shell:
-`session-command = 'sh -c "exec niri-session > /tmp/niri.log"'`. The program's
-name cannot start with `-`, `~` or `$`, and cannot have an `=`: give its full
-path, set variables with `env NAME=value program`, or use `sh -c`. If Modgud
-cannot use a command (a quote is not closed, say), it writes a warning with
+`session-command = 'sh -c "exec niri-session > /tmp/niri.log"'`.
+
+The program's name and path have more rules, so that a command that cannot
+start is found before you type your password. The program cannot start with
+`-` or `~`. It cannot have a `$`, a backtick or an `=` anywhere, or a `*`, `?`
+or `[` outside quotes. Write the path out, set variables with
+`env NAME=value program`, or use `sh -c`. The arguments have no such rules.
+If Modgud cannot use a command (a quote is not closed, say), it writes a warning with
 the reason to its log and uses the default.
 
 The config key `show-sessions` turns the row of session pills on or off.

@@ -113,9 +113,12 @@ pub enum CommandError {
     /// Nothing is left to run, or the program's name is empty.
     NoProgram,
     EqualsInProgram,
-    /// `-`, `~` or `$`: greetd's `exec` would take `-` as an option of its
-    /// own, and `~` and `$` stay as written, so no such program is found.
+    /// `-` or `~`: greetd's `exec` would take `-` as an option of its own,
+    /// and `~` stays as written, so no such program is found.
     ProgramStartsWith(char),
+    /// `$` or a backtick anywhere in the program, or an unquoted `*`, `?` or
+    /// `[`: greetd's shell used to expand it, and now gets it as written.
+    ProgramHas(char),
     /// A command cannot be handed to the system with this character in it.
     NulCharacter,
 }
@@ -134,6 +137,16 @@ impl std::fmt::Display for CommandError {
                  env NAME=value program, or sh -c \"...\"",
             ),
             CommandError::NulCharacter => f.write_str("it has a NUL character"),
+            CommandError::ProgramHas(found @ ('*' | '?' | '[')) => write!(
+                f,
+                "the program's path has {found}, which is not expanded; write the path \
+                 out (in quotes if the {found} is part of it), or use sh -c \"...\""
+            ),
+            CommandError::ProgramHas(found) => write!(
+                f,
+                "the program's path has {found}, which is not expanded; write the path \
+                 out, or use sh -c \"...\""
+            ),
             CommandError::ProgramStartsWith('-') => f.write_str(
                 "the program's name starts with -, which the shell would read as an \
                  option; name the program first, or use sh -c \"...\"",
@@ -145,6 +158,15 @@ impl std::fmt::Display for CommandError {
             ),
         }
     }
+}
+
+/// One argument, as [`split_arguments`] read it.
+struct Word {
+    /// The argument with its quotes taken off.
+    text: String,
+    /// The first `*`, `?` or `[` that stood outside quotes, which a shell
+    /// would have read as a file name pattern. Only the program's is used.
+    pattern: Option<char>,
 }
 
 /// Splits a command line into the program and its arguments, and takes the
@@ -161,14 +183,12 @@ impl std::fmt::Display for CommandError {
 /// commands that rely on it work today. Nothing is expanded: `$HOME`, `~`,
 /// `*`, `|` and the like are ordinary characters.
 pub fn parse_command(command: &str) -> Result<Vec<String>, CommandError> {
-    let args = split_arguments(command)?;
-    check_program(&args)?;
-    Ok(args)
+    checked(split_arguments(command)?)
 }
 
 /// [`parse_command`] without the checks on the program, which `Exec` can only
 /// make after its field codes are gone.
-fn split_arguments(command: &str) -> Result<Vec<String>, CommandError> {
+fn split_arguments(command: &str) -> Result<Vec<Word>, CommandError> {
     if command.contains('\0') {
         return Err(CommandError::NulCharacter);
     }
@@ -176,7 +196,7 @@ fn split_arguments(command: &str) -> Result<Vec<String>, CommandError> {
     let mut args = Vec::new();
     // `None` between arguments. This is what tells `""`, an empty argument,
     // apart from no argument at all.
-    let mut current: Option<String> = None;
+    let mut current: Option<Word> = None;
     let mut chars = command.chars().peekable();
 
     while let Some(c) = chars.next() {
@@ -184,7 +204,11 @@ fn split_arguments(command: &str) -> Result<Vec<String>, CommandError> {
             args.extend(current.take());
             continue;
         }
-        let arg = current.get_or_insert_with(String::new);
+        let word = current.get_or_insert_with(|| Word {
+            text: String::new(),
+            pattern: None,
+        });
+        let arg = &mut word.text;
         match c {
             '\'' => loop {
                 match chars.next().ok_or(CommandError::UnclosedQuote)? {
@@ -204,30 +228,44 @@ fn split_arguments(command: &str) -> Result<Vec<String>, CommandError> {
             },
             // At the very end there is no next character, and it stays.
             '\\' => arg.push(chars.next().unwrap_or('\\')),
-            other => arg.push(other),
+            other => {
+                if matches!(other, '*' | '?' | '[') {
+                    word.pattern.get_or_insert(other);
+                }
+                arg.push(other);
+            }
         }
     }
     args.extend(current);
     Ok(args)
 }
 
-/// Refuses a program that could only fail after the password, when it is too
-/// late to fall back to another command.
-fn check_program(args: &[String]) -> Result<(), CommandError> {
-    let program = args.first().ok_or(CommandError::NoProgram)?;
-    match program.chars().next() {
-        None => Err(CommandError::NoProgram),
-        Some(first @ ('-' | '~' | '$')) => Err(CommandError::ProgramStartsWith(first)),
-        Some(_) if program.contains('=') => Err(CommandError::EqualsInProgram),
-        Some(_) => Ok(()),
+/// The arguments, unless the program could only fail after the password, when
+/// it is too late to fall back to another command. Only the program is looked
+/// at: an argument with `$` or `*` in it reaches the program as written.
+fn checked(words: Vec<Word>) -> Result<Vec<String>, CommandError> {
+    let program = words.first().ok_or(CommandError::NoProgram)?;
+    match program.text.chars().next() {
+        None => return Err(CommandError::NoProgram),
+        Some(first @ ('-' | '~')) => return Err(CommandError::ProgramStartsWith(first)),
+        Some(_) => {}
     }
+    // Quoted or not: the shell expanded these inside double quotes too.
+    if let Some(found) = program.text.chars().find(|c| matches!(c, '$' | '`')) {
+        return Err(CommandError::ProgramHas(found));
+    }
+    if let Some(found) = program.pattern {
+        return Err(CommandError::ProgramHas(found));
+    }
+    if program.text.contains('=') {
+        return Err(CommandError::EqualsInProgram);
+    }
+    Ok(words.into_iter().map(|word| word.text).collect())
 }
 
 /// An `Exec` value, as it stands in the file, to the program and arguments.
 fn parse_exec(value: &str) -> Result<Vec<String>, CommandError> {
-    let args = strip_field_codes(split_arguments(&unescape_value(value))?)?;
-    check_program(&args)?;
-    Ok(args)
+    checked(strip_field_codes(split_arguments(&unescape_value(value))?)?)
 }
 
 /// Undoes the escapes that every string value of a desktop file has: `\s`,
@@ -262,13 +300,13 @@ fn unescape_value(value: &str) -> String {
 ///
 /// This runs after the quotes are gone, as the specification says to, so it
 /// treats a code that was inside quotes like any other.
-fn strip_field_codes(args: Vec<String>) -> Result<Vec<String>, CommandError> {
-    let mut out = Vec::with_capacity(args.len());
+fn strip_field_codes(words: Vec<Word>) -> Result<Vec<Word>, CommandError> {
+    let mut out = Vec::with_capacity(words.len());
 
-    for arg in args {
-        let mut kept = String::with_capacity(arg.len());
+    for Word { text, pattern } in words {
+        let mut kept = String::with_capacity(text.len());
         let mut removed = false;
-        let mut chars = arg.chars();
+        let mut chars = text.chars();
 
         while let Some(c) = chars.next() {
             if c != '%' {
@@ -286,7 +324,10 @@ fn strip_field_codes(args: Vec<String>) -> Result<Vec<String>, CommandError> {
         }
 
         if !(removed && kept.is_empty()) {
-            out.push(kept);
+            out.push(Word {
+                text: kept,
+                pattern,
+            });
         }
     }
     Ok(out)
@@ -623,9 +664,7 @@ mod tests {
         for (line, first) in [
             ("-l niri-session", '-'),
             ("~/bin/session", '~'),
-            ("$HOME/bin/session", '$'),
             ("'~/bin/session'", '~'),
-            (r#""$SESSION""#, '$'),
         ] {
             let error = Err(CommandError::ProgramStartsWith(first));
             assert_eq!(parse_command(line), error, "session-command {line}");
@@ -642,13 +681,73 @@ mod tests {
         assert_exec("run -l ~ $HOME", &["run", "-l", "~", "$HOME"]);
     }
 
+    /// greetd's shell expanded these anywhere in the program's path, so such a
+    /// command worked, and quoted as it now is it would fail after the
+    /// password.
+    #[test]
+    fn a_program_path_that_relied_on_the_shell_is_an_error() {
+        for (line, found) in [
+            ("$HOME/bin/session", '$'),
+            ("/home/$USER/bin/session", '$'),
+            (r#""/home/$USER/bin/session""#, '$'),
+            (r#""$SESSION""#, '$'),
+            ("/opt/`uname`/session", '`'),
+            (r#""/opt/`uname`/session""#, '`'),
+            ("/opt/app-*/session", '*'),
+            ("/opt/app-?/session", '?'),
+            ("/opt/app-[0-9]/session", '['),
+            (r#""/opt/my apps"/*/session"#, '*'),
+        ] {
+            let error = Err(CommandError::ProgramHas(found));
+            assert_eq!(parse_command(line), error, "session-command {line}");
+            assert_eq!(parse_exec(line), error, "Exec {line}");
+
+            let dir = temp_dir("expansion");
+            let contents = format!("[Desktop Entry]\nName=X\nExec={line}\n");
+            assert_eq!(
+                parse_desktop(&contents),
+                Err(CommandError::ProgramHas(found))
+            );
+            write_desktop(&dir, "x.desktop", &contents);
+            let list = discover_dir(&dir);
+            std::fs::remove_dir_all(&dir).ok();
+            assert_eq!(list, List::default(), "{line}");
+        }
+    }
+
+    /// A quoted or escaped `*`, `?` or `[` was never a pattern to the shell,
+    /// so it worked before and still does. Arguments are not looked at.
+    #[test]
+    fn a_quoted_pattern_character_and_any_argument_are_left_alone() {
+        for line in [
+            r#""/opt/App [beta]/start""#,
+            "'/opt/why?/start'",
+            r#"/opt/a"*"b/start"#,
+        ] {
+            assert!(parse_command(line).is_ok(), "{line}");
+            assert!(parse_exec(line).is_ok(), "{line}");
+        }
+        assert_eq!(
+            parse_command(r"/opt/a\*/start"),
+            Ok(vec!["/opt/a*/start".to_string()])
+        );
+        assert_exec(
+            "run $X `y` *.z a? [b] /home/$USER",
+            &["run", "$X", "`y`", "*.z", "a?", "[b]", "/home/$USER"],
+        );
+    }
+
     /// The log line is all the help there is, so it says what to do.
     #[test]
     fn the_reason_names_a_way_to_fix_the_program() {
         for error in [
             CommandError::ProgramStartsWith('-'),
             CommandError::ProgramStartsWith('~'),
-            CommandError::ProgramStartsWith('$'),
+            CommandError::ProgramHas('$'),
+            CommandError::ProgramHas('`'),
+            CommandError::ProgramHas('*'),
+            CommandError::ProgramHas('?'),
+            CommandError::ProgramHas('['),
             CommandError::EqualsInProgram,
         ] {
             assert!(error.to_string().contains("sh -c"), "{error}");

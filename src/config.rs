@@ -571,6 +571,11 @@ mod tests {
             "session-command = \"-l sway\"",
             "session-command = \"~/bin/sway\"",
             "session-command = \"$HOME/bin/sway\"",
+            "session-command = \"/home/$USER/bin/sway\"",
+            "session-command = \"/opt/`uname`/sway\"",
+            "session-command = \"/opt/sway-*/sway\"",
+            "session-command = \"/opt/sway-?/sway\"",
+            "session-command = \"/opt/sway-[0-9]/sway\"",
         ] {
             assert_costs_only_itself(line);
         }
