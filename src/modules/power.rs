@@ -235,7 +235,7 @@ fn dbus_failure(action: PowerAction, err: &zbus::Error) -> String {
 /// action is the keyboard's current choice *or* is the one [`Confirm`] has
 /// armed, so a button that was clicked and then left (mouse moved away,
 /// keyboard elsewhere) still reads as "waiting for a second click" rather
-/// than fading back to 55%.
+/// than fading back to the resting `text.tertiary` tint.
 ///
 /// `focused` draws the theme's focus ring. A ring alone shows no caption, so
 /// the caller passes `emphasized` with it.

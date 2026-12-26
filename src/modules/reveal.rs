@@ -194,9 +194,9 @@ const SESSION_FAILED_COPY: &str = "The last session ended unexpectedly.";
 
 /// What the surface says between `start_session` and process exit —
 /// "Starting niri…" (`docs/ARCHITECTURE.md`, "Decisions", Handoff row), in
-/// style guide §1's `Title` type role (44 px). Rendered by
-/// [`Reveal::starting_view`], not the shared [`Reveal::message`] line: `hand_off` deliberately leaves `message`
-/// untouched, so this copy is the *only* thing on screen while `Starting`.
+/// style guide §1's `Title` type role (44 px in both built-in themes).
+/// Rendered by [`Reveal::starting_view`], not the shared [`Reveal::message`]
+/// line: `hand_off` deliberately leaves `message` untouched, so this copy is the *only* thing on screen while `Starting`.
 const STARTING_COPY: &str = "Starting niri…";
 
 /// Shown when `session_command` is configured to nothing at all — greetd
@@ -494,7 +494,8 @@ impl std::fmt::Debug for Effect {
 /// The states of `docs/ARCHITECTURE.md`'s diagram, and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
-    /// At rest: clock and date only (§7).
+    /// At rest: clock and date in the centre, battery and power buttons at
+    /// the top (`docs/ARCHITECTURE.md`, "Decisions", Reveal row).
     Idle,
     /// Tiles are up. Nothing has been sent to greetd yet.
     Selecting,
@@ -716,8 +717,8 @@ impl Reveal {
     }
 
     /// Whether anything beyond the at-rest clock is showing. `main.rs` uses
-    /// this to pick the §2 scrim (`LockRest` vs `LockAwake`) and to decide
-    /// whether to draw this module's view at all.
+    /// this to pick the scrim (style guide §7, "Scrims over the wallpaper":
+    /// `LockRest` vs `LockAwake`) and to decide whether to draw this module's view at all.
     pub fn is_awake(&self) -> bool {
         self.state != State::Idle
     }
@@ -1633,8 +1634,8 @@ impl Reveal {
 
     /// The awake surface: tiles, or the chosen account and greetd's
     /// question, plus the message line. `main.rs` only calls this when
-    /// [`Self::is_awake`] — at rest §7 shows the clock and date and nothing
-    /// else.
+    /// [`Self::is_awake`] — at rest the centre holds only the clock and date
+    /// (`docs/ARCHITECTURE.md`, "Decisions", Reveal row).
     pub fn view(&self, t: &Theme) -> Element<'_, Message> {
         let mut stack = column![]
             .align_x(Center)
@@ -1659,8 +1660,8 @@ impl Reveal {
                 if self.username_field_open {
                     stack = stack.push(self.username_field(t));
                 }
-                // Style guide §7's session choices, as pills below the
-                // field — drawn last in this column regardless of whether
+                // The session choices of style guide §7, drawn here as pills
+                // below the field, and last in this column regardless of whether
                 // the field itself is open, so the row's position does not
                 // jump depending on tile vs. "Not listed?" state.
                 if self.session_pill_count() > 0 {
@@ -1733,7 +1734,7 @@ impl Reveal {
     }
 
     /// The top-right power cluster: three bare-icon buttons (shutdown,
-    /// reboot, suspend) plus their shared caption. **Rendered
+    /// reboot, suspend), each with its own label. **Rendered
     /// unconditionally by `main.rs`**, regardless of [`Self::is_awake`] —
     /// see this module's doc comment, "The power cluster ignores this
     /// machine's own state". Each button's label (style guide §8,
@@ -1805,10 +1806,10 @@ impl Reveal {
 
             let tile = button(content)
                 .padding(t.sizes.popover_padding)
-                // §4's "hit target, minimum: 44px (touch and
-                // lock/greeter)". The avatar alone is already taller; the
-                // floor is stated so a future icon-only tile cannot fall
-                // below it.
+                // Style guide §4, "Touch": `sizes.hit_target_touch` (44, listed
+                // in §5) is the minimum on the lock screen and greeter. The
+                // avatar alone is already taller; the floor is stated so a
+                // future icon-only tile cannot fall below it.
                 .height(Length::Shrink)
                 .style(style::button::selection_tile(
                     t,
@@ -1854,16 +1855,17 @@ impl Reveal {
         strip.into()
     }
 
-    /// The session-pill row, style guide §7's session choices: pills below the
-    /// field, one per [`Self::sessions`] entry, filled when selected. Only ever
+    /// The session-pill row: the session choices of style guide §7. Drawn here
+    /// as pills below the field, one per [`Self::sessions`] entry. Only ever
     /// reached through [`Self::view`]'s `Selecting` arm, guarded by
     /// [`Self::session_pill_count`] — see that method's doc comment for the
     /// three-way gate.
     ///
     /// `style::button::list_row` rather than `selection_tile`: the tiles
     /// above are square grid tiles at `radius.tile`, but a session pill is a
-    /// plain text pill at `radius.row` — the same distinction the style
-    /// guide itself draws between a "grid-view tile" and a "list row".
+    /// plain text pill at `radius.row` — the distinction style guide §8,
+    /// "Lists, menus and grids", draws between a row (`list_row`) and a grid
+    /// tile (`selection_tile`).
     fn sessions_view(&self, t: &Theme) -> Element<'_, Message> {
         let mut strip = row![].spacing(t.sizes.pill_gap).align_y(Center);
 
@@ -1915,7 +1917,7 @@ impl Reveal {
     }
 
     /// The `Starting`/`Exiting` surface: a full-screen title, style guide §1's
-    /// `Title` role (44 px) in the display face, centred over the
+    /// `Title` role in the display face, centred over the
     /// `LockAwake` scrim `main.rs` already draws for every awake state. Unlike
     /// [`Self::account`]'s `InputLarge`-sized text, this is the same
     /// visual weight as [`crate::modules::clock::Clock`]'s at-rest clock line

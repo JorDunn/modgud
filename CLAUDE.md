@@ -17,7 +17,8 @@ The design source of truth is libmidgard's
 [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/MIDGARD-STYLE-GUIDE.md)
 at the pinned tag, and the "Greeter" row of its §7 especially, with
 [TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/TOUCH.md)
-for touch. This repo keeps no copy. Move both links when the pin moves.
+for touch. This repo keeps no copy. When the pin moves, move
+every link to the tag: the ones here, in `README.md` and in `docs/ARCHITECTURE.md`.
 
 **Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before making changes.** It holds the
 design decisions, the module map, the backend contract, the reveal state machine and the

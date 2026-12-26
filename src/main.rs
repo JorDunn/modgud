@@ -593,8 +593,9 @@ impl Greeter {
             .spacing(self.theme.sizes.popover_padding);
 
         // The awake surface: tiles, the chosen account, greetd's question
-        // and the message line. Nothing at rest — §7 shows the clock and
-        // date and nothing else until the first key or click.
+        // and the message line. Nothing at rest: this column shows only the
+        // clock and date until the first key or click
+        // (`docs/ARCHITECTURE.md`, "Decisions", Reveal row).
         if self.reveal.is_awake() {
             content = content.push(self.reveal.view(&self.theme).map(Message::Reveal));
         }

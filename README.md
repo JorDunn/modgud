@@ -337,7 +337,7 @@ reads nothing from `/etc/saola/`, the folder of the versions named
 saola-greeter. The variable `$MIDGARD_GREETER_CONFIG` has no effect any
 more.
 
-## Known differences from the style guide
+## Known limits
 
 Modgud has no screen-reader support yet. Modgud supports a
 full keyboard-only path, with a visible focus ring on every control.
