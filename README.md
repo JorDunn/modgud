@@ -12,7 +12,8 @@ Below the clock and date, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
 Every color and size comes from saola-theme, at
 https://github.com/JorDunn/libmidgard. Modgud sets no color or
-size of its own.
+size of its own. The one exception is the background in the niri config it
+ships, because niri cannot read the theme.
 
 A password check does not happen in Modgud itself. Modgud
 sends greetd each password you give it, over greetd's own IPC protocol.

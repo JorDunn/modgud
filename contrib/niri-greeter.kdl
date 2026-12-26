@@ -14,6 +14,9 @@ spawn-at-startup "sh" "-c" "modgud; niri msg action quit --skip-confirmation"
 spawn-at-startup "swayidle" "-w" "timeout" "300" "niri msg action power-off-monitors"
 
 layout {
+    // Fixed on purpose: niri cannot read the Midgard theme. It is the one
+    // color that does not come from it (docs/ARCHITECTURE.md, "Recorded
+    // deviations").
     background-color "#0C0A00"
 }
 

@@ -156,6 +156,7 @@ use iced::{Center, Element, Length, Subscription};
 use midgard::convert::{display_font, ui_font, ui_font_regular, ColorExt};
 use midgard::style;
 use midgard::theme::TypeRole;
+use midgard::widget::text::error as error_text;
 use midgard::{avatar, Chrome, Theme};
 
 use crate::backend::{Password, Step};
@@ -246,6 +247,42 @@ pub fn username_input_id() -> iced::advanced::widget::Id {
 // ---------------------------------------------------------------------------
 // Messages and effects
 // ---------------------------------------------------------------------------
+
+/// Whether a line of text tells the user that something went wrong. It only
+/// picks the color; no transition looks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticeKind {
+    Info,
+    Error,
+}
+
+/// The line under the field, with its kind. It reads as its text wherever a
+/// `&str` will do, through [`std::ops::Deref`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Notice {
+    kind: NoticeKind,
+    text: String,
+}
+
+impl Notice {
+    fn info(text: String) -> Self {
+        let kind = NoticeKind::Info;
+        Notice { kind, text }
+    }
+
+    fn error(text: String) -> Self {
+        let kind = NoticeKind::Error;
+        Notice { kind, text }
+    }
+}
+
+impl std::ops::Deref for Notice {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
 
 /// Which tile was activated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -512,7 +549,7 @@ pub struct Reveal {
     prompt: Option<Prompt>,
     /// The line under the field: greetd's info/error copy, the failure
     /// countdown, or a transport failure.
-    message: Option<String>,
+    message: Option<Notice>,
     /// Failures **this boot**, for the escalating delay. Deliberately not
     /// reset by a successful attempt or a return to `Idle`: the point is to
     /// slow down a machine being guessed at, not to reward a lucky hit.
@@ -994,10 +1031,8 @@ impl Reveal {
             // greetd sends an info message before the first prompt in the
             // fingerprint case; it asked nothing, so ack it and keep
             // waiting.
-            Step::Info(copy) | Step::Error(copy) => {
-                self.message = Some(copy);
-                Effect::Respond(self.new_request(), None)
-            }
+            Step::Info(copy) => self.show_and_ack(Notice::info(copy)),
+            Step::Error(copy) => self.show_and_ack(Notice::error(copy)),
             Step::Success => self.hand_off(now),
             // No password was ever submitted here, so this is not a wrong
             // guess to slow down — it is an account greetd will not
@@ -1013,10 +1048,8 @@ impl Reveal {
             Step::Prompt { secret, text } => self.ask(secret, text, now),
             // Shown and acked, and the field stays disabled until the next
             // prompt — see refinement 1 in this module's doc comment.
-            Step::Info(copy) | Step::Error(copy) => {
-                self.message = Some(copy);
-                Effect::Respond(self.new_request(), None)
-            }
+            Step::Info(copy) => self.show_and_ack(Notice::info(copy)),
+            Step::Error(copy) => self.show_and_ack(Notice::error(copy)),
             Step::Success => self.hand_off(now),
             // This session cannot continue; only a fresh one can. The
             // payload is PAM's own wording ("pam_authenticate: Authentication
@@ -1025,6 +1058,13 @@ impl Reveal {
             Step::Failed(_) => self.fail(now),
             Step::Unavailable(copy) => self.abandon_and_release(copy, now),
         }
+    }
+
+    /// greetd said something that needs no answer: show it, and tell greetd to
+    /// go on.
+    fn show_and_ack(&mut self, notice: Notice) -> Effect {
+        self.message = Some(notice);
+        Effect::Respond(self.new_request(), None)
     }
 
     /// greetd asked a question: show it and let the field take the answer.
@@ -1127,7 +1167,7 @@ impl Reveal {
         // only `Prompting` accepts input.
         self.delay_until = Some(now + delay);
         self.rejected_until = Some(now + REJECTED_FOR);
-        self.message = Some(countdown_copy(delay));
+        self.message = Some(Notice::error(countdown_copy(delay)));
         self.state = State::Delaying;
         Effect::Cancel(self.release_session())
     }
@@ -1165,7 +1205,7 @@ impl Reveal {
 
         // Redraw the countdown. `remaining` is rounded up so the copy never
         // says "0 s".
-        self.message = Some(countdown_copy(remaining));
+        self.message = Some(Notice::error(countdown_copy(remaining)));
         Effect::None
     }
 
@@ -1184,7 +1224,7 @@ impl Reveal {
         Effect::Cancel(self.new_request())
     }
 
-    /// Same as [`Self::cancel`], but leaves a message for the `Cancelling`
+    /// Same as [`Self::cancel`], but leaves an error message for the `Cancelling`
     /// frame that follows. **M-3** (docs/REVIEW-v0.1.md): [`Self::cancel`]
     /// clears `self.message` as part of its own reset, so the copy has to be
     /// set *after* it runs, not before — hence this helper rather than two
@@ -1196,7 +1236,7 @@ impl Reveal {
     fn cancel_with(&mut self, now: Instant, copy: String) -> Effect {
         let effect = self.cancel(now);
         if !copy.is_empty() {
-            self.message = Some(copy);
+            self.message = Some(Notice::error(copy));
         }
         effect
     }
@@ -1262,7 +1302,8 @@ impl Reveal {
         }
     }
 
-    /// Back to the tiles with a message; the conversation has to start over.
+    /// Back to the tiles with an error message; the conversation has to start
+    /// over.
     /// Sends no cancel, so a caller that got an error from greetd wants
     /// [`Self::abandon_and_release`].
     fn abandon(&mut self, copy: String, now: Instant) -> Effect {
@@ -1270,7 +1311,7 @@ impl Reveal {
         self.prompt = None;
         self.username = None;
         self.delay_until = None;
-        self.message = if copy.is_empty() { None } else { Some(copy) };
+        self.message = (!copy.is_empty()).then(|| Notice::error(copy));
         self.state = State::Selecting;
         self.last_activity = now;
 
@@ -1601,10 +1642,8 @@ impl Reveal {
 
         if self.session_failed {
             stack = stack.push(
-                text(SESSION_FAILED_COPY)
-                    .font(ui_font_regular(t))
-                    .size(t.typography.role(TypeRole::Secondary).size)
-                    .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
+                error_text(t, Chrome::Shell, SESSION_FAILED_COPY)
+                    .size(t.typography.role(TypeRole::Secondary).size),
             );
         }
 
@@ -1649,14 +1688,13 @@ impl Reveal {
         }
 
         if let Some(message) = self.message_line() {
-            // Hints and error copy both take the accent text color, so
-            // severity is carried by the wording.
-            stack = stack.push(
-                text(message)
+            stack = stack.push(match self.message_kind() {
+                NoticeKind::Error => error_text(t, Chrome::Shell, message),
+                NoticeKind::Info => text(message)
                     .font(ui_font_regular(t))
                     .size(t.typography.role(TypeRole::Body).size)
                     .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
-            );
+            });
         }
 
         stack.into()
@@ -1672,11 +1710,25 @@ impl Reveal {
     /// stored, so it goes away by itself when the old replies arrive and
     /// greetd turns to the new request.
     fn message_line(&self) -> Option<&str> {
-        if self.state == State::Creating && self.in_flight > 1 {
+        if self.waits_for_older_replies() {
             Some(STILL_BUSY_COPY)
         } else {
             self.message.as_deref()
         }
+    }
+
+    /// What kind of line [`Self::message_line`] is. Waiting for an earlier
+    /// login is not an error: it can still go on by itself.
+    fn message_kind(&self) -> NoticeKind {
+        match &self.message {
+            Some(notice) if !self.waits_for_older_replies() => notice.kind,
+            _ => NoticeKind::Info,
+        }
+    }
+
+    /// Whether this login's `create_session` is still behind older requests.
+    fn waits_for_older_replies(&self) -> bool {
+        self.state == State::Creating && self.in_flight > 1
     }
 
     /// The top-right power cluster: three bare-icon buttons (shutdown,
@@ -1698,8 +1750,12 @@ impl Reveal {
             // M-2), the keyboard ring landing here via Tab, or the confirm
             // being armed. Hover deliberately does **not** move `self.focus`
             // any more — see `Self::focus_power`'s doc comment.
-            let emphasized =
-                armed || self.hovered == Some(action) || self.focus == FocusTarget::Power(action);
+            let chosen = self.focus == FocusTarget::Power(action);
+            let emphasized = armed || self.hovered == Some(action) || chosen;
+            // The ring says "Enter presses this", which is only true while
+            // `Selecting`. A click moves `self.focus` here in every state,
+            // and at rest or at a prompt Enter then does something else.
+            let focused = chosen && self.state == State::Selecting;
             let caption = if armed {
                 action.confirm_copy()
             } else {
@@ -1711,6 +1767,7 @@ impl Reveal {
                 action,
                 caption,
                 emphasized,
+                focused,
                 Some(Message::PowerChosen(action)),
             );
             cluster = cluster.push(
@@ -1723,10 +1780,8 @@ impl Reveal {
         let mut stack = column![cluster].align_x(Center).spacing(t.sizes.gap_tight);
         if let Some(error) = &self.power_error {
             stack = stack.push(
-                text(error.as_str())
-                    .font(ui_font_regular(t))
-                    .size(t.typography.role(TypeRole::Secondary).size)
-                    .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
+                error_text(t, Chrome::Shell, error.as_str())
+                    .size(t.typography.role(TypeRole::Secondary).size),
             );
         }
         stack.into()
@@ -3850,6 +3905,82 @@ mod tests {
         let late = Message::Step(cancel, Step::Success);
         let _ = harness.reveal.update(late, harness.now);
         assert_eq!(harness.reveal.message_line(), None);
+    }
+
+    // ---- What counts as an error -----------------------------------------
+
+    /// The line on the screen after greetd answers a login in `state` with
+    /// `step`.
+    async fn line_after(state: State, step: Step) -> (NoticeKind, Option<String>) {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        drive_to(&mut harness, state).await;
+        let _ = harness.reveal.update(harness.reply(step), harness.now);
+        let line = harness.reveal.message_line().map(str::to_string);
+        (harness.reveal.message_kind(), line)
+    }
+
+    #[tokio::test]
+    async fn only_greetds_info_messages_are_information() {
+        let copy = || "text".to_string();
+        let shown = Some(copy());
+        for state in [State::Creating, State::Authenticating] {
+            assert_eq!(
+                line_after(state, Step::Info(copy())).await,
+                (NoticeKind::Info, shown.clone()),
+                "{state:?}"
+            );
+            for step in [Step::Error(copy()), Step::Unavailable(copy())] {
+                let why = format!("{state:?}, {step:?}");
+                assert_eq!(
+                    line_after(state, step).await,
+                    (NoticeKind::Error, shown.clone()),
+                    "{why}"
+                );
+            }
+        }
+        assert_eq!(
+            line_after(State::Creating, Step::Failed(copy())).await,
+            (NoticeKind::Error, shown.clone())
+        );
+        // Whatever words greetd refuses to start the session with.
+        for step in [Step::Info(copy()), Step::Unavailable(copy())] {
+            assert_eq!(
+                line_after(State::Starting, step).await,
+                (NoticeKind::Error, shown.clone())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_whole_countdown_after_a_wrong_password_is_an_error() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        drive_to(&mut harness, State::Delaying).await;
+        assert_eq!(harness.reveal.message_kind(), NoticeKind::Error);
+
+        harness.advance(Duration::from_secs(1));
+        let _ = harness
+            .reveal
+            .update(Message::FailureDelayElapsed, harness.now);
+        assert_eq!(harness.reveal.state, State::Delaying);
+        assert_eq!(harness.reveal.message_kind(), NoticeKind::Error);
+    }
+
+    #[tokio::test]
+    async fn a_start_that_never_answers_is_an_error() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        drive_to(&mut harness, State::Starting).await;
+        harness.advance(STARTING_TIMEOUT);
+        let _ = harness.reveal.update(Message::Tick, harness.now);
+        assert_eq!(harness.reveal.message_line(), Some(STARTING_TIMEOUT_COPY));
+        assert_eq!(harness.reveal.message_kind(), NoticeKind::Error);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_an_earlier_login_is_information() {
+        let mut harness = Harness::new(password_ok(), &["alice", "bob"]);
+        abandon_alice_and_choose_bob(&mut harness).await;
+        assert_eq!(harness.reveal.message_line(), Some(STILL_BUSY_COPY));
+        assert_eq!(harness.reveal.message_kind(), NoticeKind::Info);
     }
 
     #[tokio::test]
