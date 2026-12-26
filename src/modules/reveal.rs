@@ -4908,8 +4908,6 @@ mod tests {
         }
     }
 
-    // ---- Input routing ---------------------------------------------------
-
     // ---- `failure-delay = 0`: no wait (issue #32) --------------------------
 
     const NO_WAIT_COPY: &str = "Incorrect password.";
@@ -5112,6 +5110,8 @@ mod tests {
             assert!([&cancel, &create, &second].iter().all(|r| !r.is_finished()));
         }
     }
+
+    // ---- Input routing ---------------------------------------------------
 
     #[test]
     fn events_route_to_the_right_messages() {
