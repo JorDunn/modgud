@@ -101,6 +101,30 @@ reason, `src/bin/fake-greetd.rs`.
 
    Stop the fake server this way when you finish.
 
+### Trying it with other settings
+
+Modgud finds its settings and its theme through `$XDG_CONFIG_DIRS`. To test
+with other ones, make a folder with a `midgard` folder inside it, and put
+your `config.toml` there. Add a `theme.toml` beside it if you want one.
+
+```bash
+mkdir -p /tmp/modgud-test/midgard
+cat > /tmp/modgud-test/midgard/config.toml <<'EOF'
+[greeter]
+show-user-list = false
+state-dir = "/tmp/modgud-test"
+EOF
+# Done.
+```
+
+Then name the outer folder in step 3 above.
+
+```bash
+PATH="$PWD/target/debug:$PATH" GREETD_SOCK=/tmp/fake-greetd.sock \
+  XDG_CONFIG_DIRS=/tmp/modgud-test niri -c ./contrib/niri-greeter.kdl
+# Done.
+```
+
 ## Installing on Arch
 
 This repository never runs `sudo`. This repository never writes to
@@ -208,21 +232,27 @@ this even if you do not set Modgud as your greeter.
 
 ## Setting it up
 
-Modgud reads `/etc/xdg/midgard/greeter.toml` once at startup.
-Modgud does not watch this file for later changes. Put a
-different file path in the environment variable
-`$MIDGARD_GREETER_CONFIG` instead. Every setting below is optional. Each
-setting is one key on one line. A missing file, an empty
-file, and a file that sets every value to its default all give one same
-result.
+Modgud reads its settings from the `[greeter]` table of
+`/etc/xdg/midgard/config.toml`, once at startup. All Midgard apps share
+this file, and each app has its own table in it. Modgud does not watch the
+file for later changes, and never reads settings from a user's home folder.
+Every setting below is optional. Each setting is one key on one line. A
+missing file, a file with no `[greeter]` table, and a table that sets every
+value to its default all give one same result.
 
 ```toml
+[greeter]
 wallpaper = "/usr/share/midgard/wallpaper.png"
 session-command = "niri-session"
 show-sessions = false
 hide-users = ["gdm", "sddm"]
 # Every other key uses its own default.
 ```
+
+If the environment variable `$XDG_CONFIG_DIRS` is set, Modgud looks for
+`midgard/config.toml` in each folder it names, in place of `/etc/xdg`, and
+reads the first one it finds. "Trying it with other settings" above uses
+this.
 
 The theme has a file of its own, `/etc/xdg/midgard/theme.toml`. It names
 the theme and the mode for the whole machine. A user's own theme does not
@@ -283,25 +313,28 @@ The config key `state-dir` names where Modgud keeps its own state
 file and cached wallpaper. Its default is `/var/lib/midgard-greeter`.
 
 A bad file, or one bad setting inside a good file, never stops
-Modgud from starting.
+Modgud from starting. Each message below is one line in Modgud's log.
 
-With no config file at all, Modgud uses its own defaults, and
-shows no message.
+With no config file at all, or no `[greeter]` table in it, Modgud uses its
+own defaults, and shows no message.
 
-With a file present but not valid TOML, Modgud shows one
-message. This message names the file and the parse error. Modgud
-then falls back to its defaults for every setting.
+With a file that Modgud cannot read, or that is not valid TOML, Modgud
+shows one message. This message names the file and the reason. Modgud then
+uses its defaults for every setting. The `greeter` user must be able to
+read the file.
 
 With one setting's value in the wrong type, Modgud shows one
 message that names that setting. Only that setting falls back to its
-default. The rest of the file still applies.
+default. The rest of the table still applies.
 
-Earlier versions, named saola-greeter, read their config from
-`/etc/saola/`, first as `greeter.kdl`. Modgud reads nothing from that
-folder. With a `greeter.kdl` in place of the `greeter.toml`, Modgud
-shows one message that names both files. Modgud does not read
-`greeter.kdl`. Put each setting into `greeter.toml` with the key names
-above.
+Earlier versions read their settings from `/etc/xdg/midgard/greeter.toml`,
+and before that from a `greeter.kdl`. Modgud no longer reads either file,
+and does not change them. While one is still there, Modgud shows one
+message that names it. Move each setting into the `[greeter]` table of
+`config.toml`, with the key names above, then delete the old file. Modgud
+reads nothing from `/etc/saola/`, the folder of the versions named
+saola-greeter. The variable `$MIDGARD_GREETER_CONFIG` has no effect any
+more.
 
 ## Known differences from the style guide
 
@@ -318,8 +351,8 @@ The lock screen and Modgud should show the same picture. Matching
 wallpapers make the two screens feel like one surface at each sign-in
 and each lock.
 
-Put your image file's path in `wallpaper`, in Modgud's own
-config. Put that same file's path in the matching setting, in the lock
+Put your image file's path in `wallpaper`, in the `[greeter]` table of
+`config.toml`. Put that same file's path in the matching setting, in the lock
 screen's own config.
 
 ## Docs

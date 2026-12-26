@@ -75,7 +75,7 @@ technical_nouns:
   - word: dir
     approved_meaning: A directory, short for directory.
   - word: greeter.toml
-    approved_meaning: This project's own config file name.
+    approved_meaning: This project's own config file name before the shared config.toml, no longer read.
   - word: greeter.kdl
     approved_meaning: This project's own config file name before it moved to TOML, no longer read.
   - word: state.toml
@@ -83,11 +83,9 @@ technical_nouns:
   - word: niri-greeter.kdl
     approved_meaning: This project's own niri config file, the one greetd runs this project's binary under.
   - word: config.toml
-    approved_meaning: greetd's own config file name.
+    approved_meaning: The name of two config files, greetd's own and the one that all Midgard apps share.
   - word: config.toml.example
     approved_meaning: This project's own example greetd config file, shipped under contrib/.
-  - word: MIDGARD_GREETER_CONFIG
-    approved_meaning: The environment variable that overrides this project's own config-file path.
   - word: GREETD_SOCK
     approved_meaning: The environment variable naming the Unix socket path greetd or fake-greetd listens on.
   - word: wallpaper

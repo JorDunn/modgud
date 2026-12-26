@@ -2107,6 +2107,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "midgard-config"
+version = "2.4.1"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
+dependencies = [
+ "midgard-theme",
+ "serde",
+ "thiserror 2.0.20",
+ "toml",
+]
+
+[[package]]
 name = "midgard-theme"
 version = "2.4.1"
 source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
@@ -2157,7 +2168,9 @@ dependencies = [
  "image",
  "libc",
  "libmidgard",
+ "midgard-config",
  "niri-ipc",
+ "serde",
  "serde_json",
  "tokio",
  "toml",

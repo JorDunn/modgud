@@ -10,13 +10,22 @@ license = "MIT OR Apache-2.0"
 # saola-panel's Cargo.toml for the full history of why that's the point, not
 # a nuisance. The package is `libmidgard`; code imports it as `midgard`, and
 # the theme data (`midgard-theme`) is re-exported as `midgard::theme`, so it
-# needs no line of its own. If one is ever added, or `midgard-config`, pin it
-# to this same tag: with two tags Cargo builds `midgard-theme` twice.
+# needs no line of its own. `midgard-config` below comes from the same
+# repository: keep both on one tag, because with two tags Cargo builds
+# `midgard-theme` twice.
 #
 # The `live` feature stays off. It follows the user's theme while the app
 # runs and can write the system color scheme; the greeter has no user session
 # to follow.
 libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+# Finds and parses the machine's `midgard/config.toml`, and gives us the
+# `[greeter]` table in it (`src/config.rs`). Its `watch` and `state` features
+# stay off: the settings are read once, and `state.toml` is our own.
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+# Only for its `Deserialize` trait, through which `midgard-config` fills in our
+# settings type. The impl is written by hand, so the `derive` feature is not
+# asked for.
+serde = "1"
 # Same feature set as the lockscreen's/panel's `iced` line, for the same
 # reasons: `tokio` gives the app a runtime for the greetd IPC round-trips,
 # the D-Bus (zbus) calls, and the niri-ipc event stream, without spinning up
@@ -62,15 +71,14 @@ niri-ipc = "=26.4.0"
 # The JSON-lines codec for niri's event socket, and for parsing greetd's
 # JSON wire responses alongside `greetd_ipc`'s own (de)serialization.
 serde_json = "1"
-# `/etc/xdg/midgard/greeter.toml` (`src/config.rs`) and `/var/lib/midgard-greeter/
-# state.toml` (`src/state_file.rs`). Survey, 2026-09-06 — the KDL → TOML
-# config migration decided with Jordan; this line replaces `kdl = "6.7.1"`.
-# The family standard set by saola-capture and saola-files is TOML parsed by
-# hand over the crate's own loose document type, and this crate keeps exactly
-# that posture: `config.rs`/`state_file.rs` walk a `toml::Table`
-# (`table.get("session-command")`, `.as_str()`, `.as_bool()`, …) and derive
-# `serde::Deserialize` on *nothing* of ours, so one bad knob degrades alone
-# with its own named warning instead of failing the whole document the way a
+# The values of the `[greeter]` table (`src/config.rs`) and `/var/lib/
+# midgard-greeter/state.toml` (`src/state_file.rs`). Survey, 2026-09-06: this
+# line replaced `kdl = "6.7.1"`. The family standard set by saola-capture and
+# saola-files is TOML parsed by hand over the crate's own loose document type,
+# and this crate keeps exactly that posture: `config.rs`/`state_file.rs` walk
+# generic `toml::Value`s (`.as_str()`, `.as_bool()`, …) and *derive*
+# `serde::Deserialize` on nothing of ours, so one bad knob degrades alone with
+# its own named warning instead of failing the whole document the way a
 # one-shot derive error would. Options weighed:
 # - `toml` (this pick, resolves **0.9.12**) — gives `toml::Table`/`Value`, the
 #   generic value tree the hand-walk needs. **Pinned at the `0.9` line, not

@@ -1,49 +1,35 @@
-//! `/etc/xdg/midgard/greeter.toml` (override: `$MIDGARD_GREETER_CONFIG`) — the
-//! greeter's own configuration file.
+//! The greeter's settings: the `[greeter]` table of the machine's
+//! `midgard/config.toml`, by default `/etc/xdg/midgard/config.toml`.
 //!
-//! Port of saola-lockscreen's `config.rs` (same parse-by-hand approach, same
-//! resilience rules — see that crate's `config.rs` for the fuller rationale),
-//! with one deliberate difference: **this loader never reads `$HOME` or any
-//! XDG variable**. The greeter process's home directory is `/`
-//! (`docs/ARCHITECTURE.md`, "Environment"), so there is no per-user config
-//! location to fall back to the way the lockscreen falls back to
-//! `~/.config/saola/lockscreen.toml` — `$MIDGARD_GREETER_CONFIG` is a full
-//! file path override, not a directory rung in a chain. The default,
-//! `/etc/xdg/midgard/greeter.toml`, is a fixed path too: it is not looked up
-//! through `$XDG_CONFIG_DIRS`.
+//! All Midgard apps share that one file, and each owns one table in it. The
+//! `midgard-config` crate finds the file, parses it and picks our table out.
+//! This module says what the table *means*. The two meet in
+//! [`GreeterSettings`], the type the crate fills in through serde's
+//! `Deserialize` trait.
 //!
-//! # Why TOML, and why by hand (teaching note)
+//! # Only the system folders
 //!
-//! This module read KDL until 2026-09-06, when the config-format decision
-//! (`docs/ARCHITECTURE.md`, "Decisions", Config and State rows) moved both of
-//! this crate's own on-disk files to TOML, matching the family standard
-//! saola-capture and saola-files already set. See `Cargo.toml`'s `toml`
-//! dependency essay for the crate pick.
+//! The login screen belongs to the machine, not to one user, so [`Config::system`]
+//! is used: it looks in the folders of `$XDG_CONFIG_DIRS` (`/etc/xdg` when that
+//! is not set) and never in `$HOME`, `$XDG_CONFIG_HOME` or
+//! `$MIDGARD_CONFIG_DIR`. The first `midgard/config.toml` that exists is read;
+//! files are not merged. A test run with other settings sets
+//! `$XDG_CONFIG_DIRS`, which moves the theme along with them (`system_theme.rs`).
 //!
-//! The parsing *posture* is unchanged by the format swap: a [`toml::Table`]
-//! is walked explicitly — `table.get("session-command")`, `.as_str()`, … —
-//! rather than deriving `serde::Deserialize` on [`GreeterConfig`] itself.
-//! Two reasons, both from `CLAUDE.md`: a newer-to-Rust reader can trace an
-//! explicit walk line by line, and a hand-written extractor can name exactly
-//! *which* knob was bad ("`show-sessions "yes"` is not a boolean") where a
-//! derive would only ever report "deserialize failed" and take the whole
-//! document down with it. (`toml`'s own default features do pull in `serde`
-//! — that is how `Table`/`Value` get their `Deserialize` impls — but that is
-//! `toml` deserializing into its own generic value tree, not this module
-//! deriving anything.)
+//! # Why the table is walked by hand (teaching note)
 //!
-//! # No wrapper table (a deliberate schema choice)
-//!
-//! The KDL schema wrapped every knob in a top-level `greeter { }` node,
-//! mirroring the panel's `panel { }`. TOML has no reason to copy that:
-//! `greeter.toml` is already this crate's own file and nothing else will ever
-//! read it, so every knob is a **bare top-level key** — one less level to
-//! walk and to hand-write. TOML's bare-key grammar allows `-`, so the
-//! hyphenated names below need no quoting.
+//! `#[derive(Deserialize)]` stops at the first value that does not fit, and
+//! `midgard-config` then has nothing but the defaults to give: a typo in
+//! `show-sessions` would also throw away `session-command`. So
+//! [`GreeterSettings`] has a small hand-written `Deserialize` that accepts any
+//! table and looks up one key at a time ([`Table::read`]). An explicit walk can
+//! also name exactly *which* setting was bad, and is easier to trace line by
+//! line. saola-panel's `config.rs` does the same.
 //!
 //! # Schema
 //!
 //! ```toml
+//! [greeter]
 //! wallpaper = "/usr/share/midgard/wallpaper.png"
 //! session-command = "niri-session"
 //! show-sessions = false
@@ -53,9 +39,9 @@
 //! state-dir = "/var/lib/midgard-greeter"
 //! ```
 //!
-//! Every knob is independently optional — a missing file, an empty file, and a
-//! file that sets every knob to its default all parse to the exact same
-//! [`GreeterConfig::default`]. Defaults:
+//! Every setting is optional. A missing file, a file with no `[greeter]`, an
+//! empty table, and a table that sets every default all behave the same way.
+//! Defaults:
 //!
 //!   - `wallpaper` — `/usr/share/midgard/wallpaper.png`. No image is shipped
 //!     there, so the theme's plain background is the normal default. Passed to
@@ -77,39 +63,42 @@
 //! saola-capture: an unknown knob is far more likely a knob from a newer
 //! version than a typo worth failing a login over.
 //!
-//! # Resilience rules (binding — mirrors the lockscreen's loader)
+//! # Resilience rules (binding)
 //!
-//! A greeter must never fail to start because of a config typo — see
-//! `CLAUDE.md`'s panic-surface rule:
+//! A greeter must never fail to start because of a config typo; see
+//! `CLAUDE.md`'s panic-surface rule. Each problem is one line in the log:
 //!
-//! - **No file at all** → [`GreeterConfig::default`], silently.
-//! - **File present but not valid TOML** → one `eprintln!` warning naming
-//!   the file and the parse error, then the whole config falls back to
-//!   [`GreeterConfig::default`] — not a partial merge.
-//! - **File parses, but a single knob's value is the wrong type** (e.g.
-//!   `show-sessions = "yes"`, a string where a bool belongs) → warn on that
-//!   one knob, keep the rest of the document, and default just that knob.
-//! - **No `greeter.toml`, but a `greeter.kdl` sits in its place** → a
-//!   one-line migration hint naming both paths, then defaults. See
-//!   [`warn_if_stale_kdl_sibling`].
-//!
-//! Every one of these paths is unit-tested below.
+//! - **No file, or no `[greeter]` in it** → [`GreeterConfig::default`],
+//!   silently.
+//! - **The file exists but cannot be read, or is not valid TOML** (or `greeter`
+//!   is not a table) → one line that names the file and the reason, and the
+//!   defaults for everything.
+//! - **One value is no good** (`show-sessions = "yes"`) → one line that names
+//!   the setting, and the default for that setting only.
+//! - **A `greeter.toml` (or the older `greeter.kdl`) is still there** → never
+//!   read, moved or deleted; one line says where the settings live now. See
+//!   [`leftover_file`].
 
-use std::ffi::OsString;
-use std::fmt;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use toml::Table;
+use midgard_config::Config;
+use serde::{Deserialize, Deserializer};
+use toml::Value;
 
-/// Where the config lives when `$MIDGARD_GREETER_CONFIG` is unset or empty.
-const DEFAULT_CONFIG_PATH: &str = "/etc/xdg/midgard/greeter.toml";
+/// Our table in the shared `config.toml`.
+const TABLE: &str = "greeter";
+
+/// The fixed folder where versions before the shared `config.toml` kept their
+/// own file. Only looked at to find a file that somebody still has to move.
+const OLD_DIR: &str = "/etc/xdg/midgard";
 
 const DEFAULT_WALLPAPER: &str = "/usr/share/midgard/wallpaper.png";
 const DEFAULT_SESSION_COMMAND: &str = "niri-session";
 const DEFAULT_FAILURE_DELAY_SECS: u64 = 2;
 const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 
-/// The whole of `greeter.toml`, resolved to typed values — loaded once at boot
+/// The whole `[greeter]` table, resolved to typed values — loaded once at boot
 /// (`GreeterConfig::load`, called from `main.rs`'s `Greeter::boot`) and never
 /// re-read (`docs/ARCHITECTURE.md`, "Decisions", Config row).
 ///
@@ -124,7 +113,7 @@ const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
 pub struct GreeterConfig {
     /// `wallpaper = "path"` — see the module doc comment's schema section.
     pub wallpaper: PathBuf,
-    /// Whether the file has a `wallpaper` key at all, even one that spells
+    /// Whether the table has a `wallpaper` key at all, even one that spells
     /// out the default path. A missing file at a path nobody asked for is
     /// normal (no image is shipped), so only a named one gets a warning.
     pub wallpaper_named: bool,
@@ -165,246 +154,293 @@ impl Default for GreeterConfig {
     }
 }
 
-/// A TOML document that failed to parse at all — the "garbage file" case.
-/// Once the document parses, every remaining problem (a knob with the wrong
-/// value type) is handled knob-by-knob with a warning, never by returning
-/// `Err` — see the module doc comment.
-#[derive(Debug)]
-pub struct ConfigError(toml::de::Error);
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+impl GreeterConfig {
+    /// Load the config at boot. Never fails: every problem is a line in the log
+    /// (via `eprintln!`; there is no window yet to show one on) and a usable
+    /// value. Called exactly once, from `main.rs`'s `Greeter::boot`.
+    pub fn load() -> Self {
+        let (config, problems) = load_from(&Config::system(), Path::new(OLD_DIR));
+        for problem in problems {
+            eprintln!("modgud: {problem}");
+        }
+        config
     }
 }
 
-impl std::error::Error for ConfigError {}
+/// [`GreeterConfig::load`] for any file and any old folder. The second value is
+/// the lines for the log, returned rather than printed so that a test can read
+/// them.
+fn load_from(file: &Config, old_dir: &Path) -> (GreeterConfig, Vec<String>) {
+    let loaded = file.load::<GreeterSettings>(TABLE);
+    // On an error the settings are the defaults, so there are no warnings.
+    let error = loaded
+        .error
+        .map(|error| format!("{error} — using the default settings"));
+    let warnings = loaded.settings.warnings.into_iter();
+    let warnings = warnings.map(|warning| format!("config.toml: [{TABLE}] {warning}"));
+    let problems = error
+        .into_iter()
+        .chain(warnings)
+        .chain(leftover_file(old_dir))
+        // A TOML error or a quoted value can be several lines long.
+        .map(|problem| problem.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+        .collect();
+    (loaded.settings.config, problems)
+}
 
-impl GreeterConfig {
-    /// Load the config at boot. Never fails — every error path prints a
-    /// warning (via `eprintln!`; there is no window yet to show one on) and
-    /// returns a value, not a `Result`. Called exactly once, from
-    /// `main.rs`'s `Greeter::boot`.
-    pub fn load() -> Self {
-        let path = resolve_path(std::env::var_os("MIDGARD_GREETER_CONFIG"));
-        Self::load_from(&path)
+/// The line about a settings file from before the shared `config.toml`, when
+/// there is one in `dir`. `greeter.toml` was the last name of that file and
+/// `greeter.kdl` the one before it.
+fn leftover_file(dir: &Path) -> Option<String> {
+    let old = ["greeter.toml", "greeter.kdl"]
+        .map(|name| dir.join(name))
+        .into_iter()
+        .find(|path| path.is_file())?;
+    Some(format!(
+        "{} is no longer read — move its settings to the [{TABLE}] table of {}, then delete it \
+         to stop this message",
+        old.display(),
+        dir.join("config.toml").display()
+    ))
+}
+
+/// What the `[greeter]` table says: the settings, plus a warning for every
+/// value in it that could not be used. The warnings are carried along, not
+/// printed here, so that a test can read them.
+#[derive(Debug, Default)]
+struct GreeterSettings {
+    config: GreeterConfig,
+    warnings: Vec<String>,
+}
+
+/// The bridge to `midgard-config`, which can load any type that implements
+/// this trait.
+///
+/// Teaching note: a `Deserializer` is a source of data in some format. Here it
+/// is first turned into a map of names and generic values, and that is then
+/// walked by hand. The only thing left that can fail is `greeter` not being a
+/// table at all (`greeter = 5`).
+impl<'de> Deserialize<'de> for GreeterSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let values = BTreeMap::deserialize(deserializer)?;
+        Ok(Self::from(Table {
+            values,
+            warnings: Vec::new(),
+        }))
     }
+}
 
-    fn load_from(path: &Path) -> Self {
-        let contents = match std::fs::read_to_string(path) {
-            Ok(contents) => contents,
-            // Missing file (the common case) and any other I/O error
-            // (permissions, ...) both degrade to defaults silently — an I/O
-            // error here is not "malformed TOML", so it does not get the
-            // parse failure's stderr warning. A sibling `greeter.kdl` is the
-            // one thing worth a word here: it almost certainly means a
-            // pre-migration config nobody has ported yet.
-            Err(_) => {
-                warn_if_stale_kdl_sibling(path);
-                return Self::default();
-            }
+/// One value of the table, or why it cannot be held at all.
+///
+/// TOML allows whole numbers that do not fit in 64 bits, and [`Value`] has no
+/// room for them. Keeping that error *inside* the value, instead of returning
+/// it, is what stops one such number from discarding the whole table.
+struct AnyValue(Result<Value, String>);
+
+impl<'de> Deserialize<'de> for AnyValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer);
+        Ok(AnyValue(value.map_err(|error| error.to_string())))
+    }
+}
+
+/// The `[greeter]` table while it is walked.
+struct Table {
+    values: BTreeMap<String, AnyValue>,
+    warnings: Vec<String>,
+}
+
+impl Table {
+    /// The setting `name`, converted by `convert`. `None` means that the caller
+    /// uses the default: the key is not there, or its value is no good, which
+    /// leaves a warning that says what was `expected`.
+    fn read<T>(
+        &mut self,
+        name: &str,
+        expected: &str,
+        convert: impl FnOnce(&Value) -> Option<T>,
+    ) -> Option<T> {
+        let problem = match &self.values.get(name)?.0 {
+            Ok(value) => match convert(value) {
+                Some(setting) => return Some(setting),
+                None => format!("{name} {value} is not {expected}"),
+            },
+            Err(error) => format!("{name} cannot be used ({error})"),
         };
-        match Self::parse(&contents) {
-            Ok(config) => config,
-            Err(err) => {
-                eprintln!(
-                    "modgud: {} is not valid TOML ({err}) — using defaults",
-                    path.display()
-                );
-                Self::default()
-            }
-        }
+        self.warnings
+            .push(format!("{problem} — using the default for it"));
+        None
     }
 
-    /// Parse a `greeter.toml` document's contents into a [`GreeterConfig`].
-    ///
-    /// Returns `Err` **only** if `contents` isn't valid TOML at all — every
-    /// other problem (an absent knob, a knob holding the wrong value type)
-    /// resolves to that one knob's default and is reported with `eprintln!`
-    /// rather than failing the whole parse. This is the function the unit
-    /// tests below exercise directly, without touching the filesystem.
-    pub fn parse(contents: &str) -> Result<Self, ConfigError> {
-        // No `[greeter]` wrapper table (see the module doc comment): every
-        // knob is a bare top-level key, so `body` is the parsed top-level
-        // table itself — no `.get("greeter")` indirection like the KDL
-        // version needed. Unknown keys simply never get looked at.
-        let body: Table = contents.parse().map_err(ConfigError)?;
-        let default = Self::default();
+    fn read_bool(&mut self, name: &str) -> Option<bool> {
+        self.read(name, "true or false", Value::as_bool)
+    }
 
-        let wallpaper = read_str(&body, "wallpaper")
-            .map(PathBuf::from)
-            .unwrap_or(default.wallpaper);
-        let wallpaper_named = body.contains_key("wallpaper");
-        let session_command = read_session_command(&body).unwrap_or(default.session_command);
-        let show_sessions = read_bool(&body, "show-sessions").unwrap_or(default.show_sessions);
-        let show_user_list = read_bool(&body, "show-user-list").unwrap_or(default.show_user_list);
-        let hide_users = read_hide_users(&body).unwrap_or(default.hide_users);
-        let failure_delay = read_unsigned(&body, "failure-delay").unwrap_or(default.failure_delay);
-        let state_dir = read_str(&body, "state-dir")
-            .map(PathBuf::from)
-            .unwrap_or(default.state_dir);
-
-        Ok(GreeterConfig {
-            wallpaper,
-            wallpaper_named,
-            session_command,
-            show_sessions,
-            show_user_list,
-            hide_users,
-            failure_delay,
-            state_dir,
+    fn read_path(&mut self, name: &str) -> Option<PathBuf> {
+        self.read(name, "a path in quotes", |value| {
+            value.as_str().map(PathBuf::from)
         })
     }
 }
 
-/// The migration hint: a `greeter.toml` that doesn't exist is unremarkable on
-/// its own (nobody has to write one), but a **sibling `greeter.kdl`** sitting
-/// exactly where the TOML file would go is almost certainly a pre-2026-09-06
-/// config that nobody has ported. Worth one `eprintln!` naming both paths so
-/// the fix is obvious, without turning it into an error — defaults still
-/// apply exactly as they would for any other missing file.
-///
-/// Returns whether the stale file was found, which is what makes the
-/// behaviour unit-testable: a bare `eprintln!` is not something a test can
-/// assert on without capturing stderr.
-fn warn_if_stale_kdl_sibling(toml_path: &Path) -> bool {
-    let kdl_path = toml_path.with_extension("kdl");
-    if !kdl_path.is_file() {
-        return false;
-    }
-    eprintln!(
-        "modgud: found {} but no {} — the config format moved to TOML and \
-         greeter.kdl is no longer read; copy its knobs into {} using the hyphenated \
-         key names, or delete it to stop seeing this hint — using defaults for now",
-        kdl_path.display(),
-        toml_path.display(),
-        toml_path.display()
-    );
-    true
-}
-
-/// Where `greeter.toml` lives: `$MIDGARD_GREETER_CONFIG` if set to a non-empty
-/// value, else [`DEFAULT_CONFIG_PATH`]. Unlike the lockscreen's
-/// `config_dir_from` chain, there is no `$HOME`/XDG rung — the greeter's home
-/// is `/` (`docs/ARCHITECTURE.md`, "Environment"), so this crate must never go
-/// looking there.
-///
-/// Split out from [`GreeterConfig::load`] so the env var can be a plain
-/// argument in tests instead of mutating the process environment, which is
-/// racy under a parallel test runner.
-fn resolve_path(env: Option<OsString>) -> PathBuf {
-    match env {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from(DEFAULT_CONFIG_PATH),
-    }
-}
-
-/// `table.get(name)` as a string, if the key exists and its value is a TOML
-/// string. A key present but holding a non-string value falls through to
-/// `None` — same "absent knob" fallback path as the lockscreen's identical
-/// helper.
-fn read_str<'a>(table: &'a Table, name: &str) -> Option<&'a str> {
-    table.get(name)?.as_str()
-}
-
-/// `session-command = "cmd"`. Present but empty or all-whitespace warns and
-/// falls back to `None` (the caller's default) — **M-3**
-/// (docs/REVIEW-v0.1.md). `modules::session::default_list` whitespace-splits
-/// this string, so an empty one produces an empty session list, which makes
-/// `modules::reveal::Reveal::hand_off` cancel *every* login with "No session
-/// command is configured." — a typo greetd itself has no way to warn about,
-/// caught here instead the same way every other bad knob in this file is.
-fn read_session_command(table: &Table) -> Option<String> {
-    let value = read_str(table, "session-command")?;
-    if value.trim().is_empty() {
-        eprintln!("modgud: greeter.toml: session-command is empty — using the default");
-        return None;
-    }
-    Some(value.to_string())
-}
-
-/// `show-sessions`/`show-user-list` as a `bool`. A key present but holding a
-/// non-boolean value warns and falls back to `None` — the per-knob
-/// resilience rule every bad value in this file gets.
-fn read_bool(table: &Table, name: &str) -> Option<bool> {
-    let value = table.get(name)?;
-    match value.as_bool() {
-        Some(b) => Some(b),
-        None => {
-            eprintln!("modgud: greeter.toml: {name} {value} is not a boolean — ignored");
-            None
+impl From<Table> for GreeterSettings {
+    /// Never fails: whatever cannot be used gets its default and a warning.
+    /// Keys that are not named here are never looked at.
+    fn from(mut table: Table) -> Self {
+        let default = GreeterConfig::default();
+        let config = GreeterConfig {
+            wallpaper_named: table.values.contains_key("wallpaper"),
+            wallpaper: table.read_path("wallpaper").unwrap_or(default.wallpaper),
+            // An empty command would give an empty session list, and
+            // `modules::reveal::Reveal::hand_off` would then cancel every login
+            // (M-3 in docs/REVIEW-v0.1.md).
+            session_command: table
+                .read("session-command", "a command in quotes", |value| {
+                    let command = value.as_str()?;
+                    (!command.trim().is_empty()).then(|| command.to_string())
+                })
+                .unwrap_or(default.session_command),
+            show_sessions: table
+                .read_bool("show-sessions")
+                .unwrap_or(default.show_sessions),
+            show_user_list: table
+                .read_bool("show-user-list")
+                .unwrap_or(default.show_user_list),
+            // An entry that is not a string is dropped without a warning; the
+            // other names still apply.
+            hide_users: table
+                .read("hide-users", "a list of names", |value| {
+                    let names = value.as_array()?.iter().filter_map(Value::as_str);
+                    Some(names.map(str::to_string).collect())
+                })
+                .unwrap_or(default.hide_users),
+            // TOML integers are `i64`; `u64::try_from` rejects a negative one.
+            failure_delay: table
+                .read("failure-delay", "a whole number, 0 or more", |value| {
+                    u64::try_from(value.as_integer()?).ok()
+                })
+                .unwrap_or(default.failure_delay),
+            state_dir: table.read_path("state-dir").unwrap_or(default.state_dir),
+        };
+        GreeterSettings {
+            config,
+            warnings: table.warnings,
         }
     }
-}
-
-/// `failure-delay` as a `u64` (seconds). Accepts a TOML integer; a negative
-/// value or a non-integer both warn and fall back to `None`. TOML integers
-/// are `i64`, so `u64::try_from` is what rejects the negative case without an
-/// explicit cast.
-fn read_unsigned(table: &Table, name: &str) -> Option<u64> {
-    let value = table.get(name)?;
-    match value.as_integer().and_then(|n| u64::try_from(n).ok()) {
-        Some(n) => Some(n),
-        None => {
-            eprintln!(
-                "modgud: greeter.toml: {name} {value} is not a non-negative whole number — ignored"
-            );
-            None
-        }
-    }
-}
-
-/// `hide-users = ["a", "b", ...]` — every string entry in the array, in
-/// order.
-///
-/// Two different failure shapes, deliberately treated differently. The key
-/// holding something that isn't an array at all (`hide-users = "gdm"`) is a
-/// whole-knob mistake, so it warns and defaults like any other bad knob. A
-/// *non-string entry inside* an otherwise fine array is dropped silently
-/// instead: a mixed-type list is unusual enough that a whole-knob warning
-/// would be noise for a typo in one of several names.
-fn read_hide_users(table: &Table) -> Option<Vec<String>> {
-    let value = table.get("hide-users")?;
-    let Some(array) = value.as_array() else {
-        eprintln!("modgud: greeter.toml: hide-users {value} is not an array — ignored");
-        return None;
-    };
-    Some(
-        array
-            .iter()
-            .filter_map(toml::Value::as_str)
-            .map(str::to_string)
-            .collect(),
-    )
 }
 
 #[cfg(test)]
 mod tests {
-    // `unwrap`/`expect` are banned on this crate's runtime paths
-    // (`CLAUDE.md`), and the gate in `docs/DISPATCH.md` enforces that with
-    // `-D clippy::unwrap_used -D clippy::expect_used` over `--all-targets`.
-    // A test is not a runtime path: a failed `expect` here is how a test
-    // reports a broken fixture, and rewriting each one as a match would
-    // make the failures harder to read, not the greeter safer.
+    // Test code, not a runtime path; see `main.rs`'s test module.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// An absent file (represented here as an empty document, which is
-    /// what `GreeterConfig::load_from` effectively sees when a real file is
-    /// missing and falls back before ever calling `parse`) yields every
-    /// field at its default.
-    #[test]
-    fn default_config_parses() {
-        let config = GreeterConfig::parse("").expect("an empty document is valid TOML");
-        assert_eq!(config, GreeterConfig::default());
+    /// A temporary folder, deleted at the end of the test.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Folder {
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let count = COUNT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("modgud-test-config-{}-{count}", std::process::id());
+            let root = std::env::temp_dir().join(name);
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::create_dir_all(&root).unwrap();
+            Folder(root)
+        }
+
+        fn write(&self, path: &str, contents: impl AsRef<[u8]>) {
+            let path = self.0.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+
+        /// Load this folder's own `config.toml`, which must exist: without one
+        /// `midgard-config` goes on to the real system folders. The tests that
+        /// need a missing file use [`load_as_process`].
+        fn load(&self) -> (GreeterConfig, Vec<String>) {
+            assert!(self.0.join("config.toml").exists());
+            load_from(&Config::in_dir(&self.0), &self.0.join("old"))
+        }
     }
 
-    /// Every knob the schema defines, set to non-default values, all land
-    /// correctly. Bare top-level keys, no `[greeter]` wrapper table.
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// What a `config.toml` with these contents gives.
+    fn load(contents: impl AsRef<[u8]>) -> (GreeterConfig, Vec<String>) {
+        let folder = Folder::new();
+        folder.write("config.toml", contents);
+        folder.load()
+    }
+
+    /// What a file with this `[greeter]` table gives, when nothing is wrong.
+    fn load_table(table: &str) -> GreeterConfig {
+        let (config, problems) = load(format!("[greeter]\n{table}\n"));
+        assert_eq!(problems, Vec::<String>::new(), "{table}");
+        config
+    }
+
+    /// `line` (a bad setting) costs only itself: a good setting beside it still
+    /// applies, and one line in the log names the bad one.
+    fn assert_costs_only_itself(line: &str) {
+        let (config, problems) = load(format!(
+            "[greeter]\n{line}\nenable-teleportation = true\n{}\n",
+            // A neighbour that is not the setting under test.
+            if line.starts_with("hide-users") {
+                "failure-delay = 7"
+            } else {
+                "hide-users = [\"gdm\"]"
+            }
+        ));
+        let expected = if line.starts_with("hide-users") {
+            GreeterConfig {
+                failure_delay: 7,
+                ..GreeterConfig::default()
+            }
+        } else {
+            GreeterConfig {
+                hide_users: vec!["gdm".to_string()],
+                wallpaper_named: line.starts_with("wallpaper"),
+                ..GreeterConfig::default()
+            }
+        };
+        assert_eq!(config, expected, "{line}");
+        let name = line.split(' ').next().unwrap();
+        assert_one_line_with(&problems, &["config.toml", "[greeter]", name]);
+    }
+
+    /// There is one problem, it is one line, and it has every one of `parts`.
+    fn assert_one_line_with(problems: &[String], parts: &[&str]) {
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].lines().count(), 1, "{problems:?}");
+        for part in parts {
+            assert!(
+                problems[0].contains(part),
+                "{part:?} is not in {problems:?}"
+            );
+        }
+    }
+
+    // ---- Good settings ---------------------------------------------------
+
+    /// Every setting, with a value that is not the default. The tables of
+    /// other apps in the same file make no difference.
     #[test]
-    fn full_config_parses() {
-        let toml = r#"
+    fn every_setting_is_read_from_the_greeter_table() {
+        let (config, problems) = load(
+            r#"
+            [panel]
+            wallpaper = "/not/ours.png"
+            show-sessions = "not ours"
+
+            [greeter]
             wallpaper = "/opt/wallpapers/dune.png"
             session-command = "sway-session"
             show-sessions = true
@@ -412,9 +448,10 @@ mod tests {
             hide-users = ["gdm", "sddm"]
             failure-delay = 5
             state-dir = "/opt/greeter-state"
-        "#;
-        let config = GreeterConfig::parse(toml).expect("well-formed TOML");
+            "#,
+        );
 
+        assert_eq!(problems, Vec::<String>::new());
         assert_eq!(
             config,
             GreeterConfig {
@@ -430,16 +467,53 @@ mod tests {
         );
     }
 
-    /// A config that only sets one knob leaves the rest at their
-    /// defaults — proves knob-by-knob fallback, not "any knob present
-    /// disables all defaults".
     #[test]
-    fn partial_config_parses() {
-        let config = GreeterConfig::parse("show-sessions = true").expect("well-formed TOML");
-
-        assert!(config.show_sessions);
+    fn a_setting_that_is_left_out_has_its_default() {
         assert_eq!(
-            config,
+            load_table("show-sessions = true"),
+            GreeterConfig {
+                show_sessions: true,
+                ..GreeterConfig::default()
+            }
+        );
+        assert_eq!(load_table("hide-users = []"), GreeterConfig::default());
+    }
+
+    #[test]
+    fn a_file_without_our_table_gives_the_defaults_and_logs_nothing() {
+        // The last one is how `greeter.toml` looked: its keys are not ours
+        // outside the `[greeter]` table.
+        for contents in ["", "[greeter]\n", "[panel]\n", "show-sessions = true\n"] {
+            let (config, problems) = load(contents);
+            assert_eq!(config, GreeterConfig::default(), "{contents:?}");
+            assert_eq!(problems, Vec::<String>::new(), "{contents:?}");
+        }
+    }
+
+    /// Spelling out the default path still counts as naming it, so that a
+    /// missing file there is reported. So does a value that is no good:
+    /// whoever wrote the key expected an image.
+    #[test]
+    fn a_wallpaper_key_counts_as_named() {
+        for value in [
+            "\"/usr/share/midgard/wallpaper.png\"",
+            "3",
+            "99999999999999999999",
+        ] {
+            let (config, _) = load(format!("[greeter]\nwallpaper = {value}\n"));
+            assert!(config.wallpaper_named, "{value}");
+        }
+        assert!(!GreeterConfig::default().wallpaper_named);
+    }
+
+    /// An unknown key is far more likely a newer version's setting than a typo
+    /// worth a message, whatever its value is.
+    #[test]
+    fn an_unknown_key_is_ignored() {
+        let table =
+            "enable-teleportation = true\nreach = 99999999999999999999\nshow-sessions = true";
+        assert_eq!(
+            load_table(table),
             GreeterConfig {
                 show_sessions: true,
                 ..GreeterConfig::default()
@@ -447,228 +521,199 @@ mod tests {
         );
     }
 
-    /// Spelling out the default path still counts as naming it, so that a
-    /// missing file there is reported. So does a value of the wrong type:
-    /// whoever wrote the key expected an image.
+    // ---- One bad value ---------------------------------------------------
+
     #[test]
-    fn a_wallpaper_key_counts_as_named() {
-        for toml in [
-            r#"wallpaper = "/usr/share/midgard/wallpaper.png""#,
+    fn a_value_of_the_wrong_type_costs_only_that_setting() {
+        for line in [
             "wallpaper = 3",
+            "session-command = [\"niri\"]",
+            "show-sessions = \"yes\"",
+            "show-user-list = 0",
+            "hide-users = \"gdm\"",
+            "failure-delay = \"soon\"",
+            "failure-delay = 1.5",
+            "state-dir = false",
         ] {
-            let config = GreeterConfig::parse(toml).expect("well-formed TOML");
-            assert!(config.wallpaper_named, "{toml}");
+            assert_costs_only_itself(line);
         }
-        assert!(!GreeterConfig::default().wallpaper_named);
     }
 
-    /// A non-boolean `show-sessions` warns and defaults just that knob —
-    /// the rest of the document still loads.
+    /// Right type, but no use: a negative delay must not wrap around, and an
+    /// empty command would leave nothing to start after a login (M-3 in
+    /// `docs/REVIEW-v0.1.md`).
     #[test]
-    fn non_boolean_show_sessions_is_ignored() {
-        let toml = r#"
-            show-sessions = "yes"
-            session-command = "sway-session"
-        "#;
-        let config = GreeterConfig::parse(toml).expect("well-formed TOML");
-
-        assert!(!config.show_sessions);
-        assert_eq!(config.session_command, "sway-session");
+    fn a_value_that_makes_no_sense_costs_only_that_setting() {
+        for line in [
+            "failure-delay = -1",
+            "session-command = \"\"",
+            "session-command = \"   \"",
+        ] {
+            assert_costs_only_itself(line);
+        }
     }
 
-    /// A negative `failure-delay` is rejected rather than silently wrapping
-    /// to a huge `u64`.
+    /// TOML allows a whole number of any size, but `toml::Value` holds 64 bits.
+    /// Such a number must not take the rest of the table with it.
     #[test]
-    fn negative_failure_delay_is_ignored() {
-        let config = GreeterConfig::parse("failure-delay = -1").expect("well-formed TOML");
-        assert_eq!(config.failure_delay, GreeterConfig::default().failure_delay);
+    fn a_number_that_is_too_big_costs_only_that_setting() {
+        assert_costs_only_itself("failure-delay = 99999999999999999999");
+        assert_costs_only_itself("hide-users = [99999999999999999999]");
     }
 
-    /// A non-numeric `failure-delay` is rejected the same way.
+    /// The log quotes the bad value, which may be several lines long.
     #[test]
-    fn non_numeric_failure_delay_is_ignored() {
-        let config = GreeterConfig::parse(r#"failure-delay = "soon""#).expect("well-formed TOML");
-        assert_eq!(config.failure_delay, GreeterConfig::default().failure_delay);
+    fn a_bad_value_of_several_lines_is_reported_on_one() {
+        assert_costs_only_itself("show-sessions = \"\"\"a\nb\"\"\"");
     }
 
-    /// M-3 (docs/REVIEW-v0.1.md): `session-command = ""` (or all-whitespace)
-    /// makes `session::default_list` produce an empty session list, which
-    /// makes `hand_off` cancel *every* login attempt with "No session
-    /// command is configured." — a config typo that greetd cannot warn
-    /// about the way it warns about a bad `command`/`user` line. This
-    /// belt-and-braces check catches it at load time instead, the same
-    /// "warn and fall back to the default" treatment every other bad knob
-    /// in this file gets.
+    /// The other names still apply.
     #[test]
-    fn an_empty_session_command_falls_back_to_the_default_and_warns() {
-        let config = GreeterConfig::parse(r#"session-command = """#).expect("well-formed TOML");
-        assert_eq!(config.session_command, DEFAULT_SESSION_COMMAND);
+    fn an_entry_of_hide_users_that_is_not_a_name_is_dropped() {
+        let config = load_table("hide-users = [\"gdm\", 42, \"sddm\"]");
+        assert_eq!(config.hide_users, ["gdm", "sddm"]);
     }
 
-    /// Same treatment for a value that is nothing but whitespace —
-    /// `modules::session::default_list` whitespace-splits it, so this is
-    /// exactly as empty as `""` to everything downstream.
+    // ---- A bad file ------------------------------------------------------
+
     #[test]
-    fn a_whitespace_only_session_command_falls_back_to_the_default() {
-        let config = GreeterConfig::parse(r#"session-command = "   ""#).expect("well-formed TOML");
-        assert_eq!(config.session_command, DEFAULT_SESSION_COMMAND);
+    fn a_file_that_is_not_valid_toml_gives_the_defaults_and_one_line() {
+        let contents: [&[u8]; 3] = [
+            b"[greeter]\nshow-sessions = true\nthis is not [[[ toml",
+            b"[greeter]\nshow-sessions = true\nhide-users = [",
+            b"[greeter]\nshow-sessions = true\n# \xff",
+        ];
+        for contents in contents {
+            let (config, problems) = load(contents);
+            assert_eq!(config, GreeterConfig::default());
+            assert_one_line_with(&problems, &["config.toml:3"]);
+        }
     }
 
-    /// `hide-users` with no key at all leaves the default (empty) list,
-    /// distinct from a key present holding an empty array.
     #[test]
-    fn absent_hide_users_defaults_to_empty() {
-        let config = GreeterConfig::parse("").expect("well-formed TOML");
-        assert_eq!(config.hide_users, Vec::<String>::new());
+    fn a_greeter_that_is_not_a_table_gives_the_defaults_and_one_line() {
+        for contents in ["greeter = 5\n", "[[greeter]]\nshow-sessions = true\n"] {
+            let (config, problems) = load(contents);
+            assert_eq!(config, GreeterConfig::default());
+            assert_one_line_with(&problems, &["config.toml:1", "[greeter]"]);
+        }
     }
 
-    /// A `hide-users` key holding an empty array is also an empty list, not
-    /// a parse error.
+    /// The file is there but cannot be read. A folder in its place gives a read
+    /// error for every user; a file without read permission would not for root.
     #[test]
-    fn empty_hide_users_array_is_an_empty_list() {
-        let config = GreeterConfig::parse("hide-users = []").expect("well-formed TOML");
-        assert_eq!(config.hide_users, Vec::<String>::new());
-    }
-
-    /// `hide-users` holding a bare string rather than an array of them is a
-    /// whole-knob mistake: warn and default to empty, keeping the rest.
-    #[test]
-    fn hide_users_that_is_not_an_array_warns_and_defaults_to_empty() {
-        let toml = r#"
-            hide-users = "gdm"
-            session-command = "sway-session"
-        "#;
-        let config = GreeterConfig::parse(toml).expect("well-formed TOML");
-        assert_eq!(config.hide_users, Vec::<String>::new());
-        assert_eq!(config.session_command, "sway-session");
-    }
-
-    /// A non-string entry *inside* the array is dropped, not warned on — the
-    /// rest of the names still apply. See `read_hide_users`' doc comment.
-    #[test]
-    fn non_string_hide_users_entries_are_dropped() {
-        let config =
-            GreeterConfig::parse(r#"hide-users = ["gdm", 42, "sddm"]"#).expect("well-formed TOML");
-        assert_eq!(
-            config.hide_users,
-            vec!["gdm".to_string(), "sddm".to_string()]
-        );
-    }
-
-    /// A key this loader has never heard of is ignored silently — the same
-    /// posture saola-capture takes. An unknown knob is far more likely a
-    /// newer version's knob than a typo worth failing a login over.
-    #[test]
-    fn unknown_keys_are_ignored() {
-        let toml = r#"
-            wallpaper = "/opt/wallpapers/dune.png"
-            enable-teleportation = true
-        "#;
-        let config = GreeterConfig::parse(toml).expect("well-formed TOML");
-        assert_eq!(config.wallpaper, PathBuf::from("/opt/wallpapers/dune.png"));
-        assert_eq!(
-            config,
-            GreeterConfig {
-                wallpaper: PathBuf::from("/opt/wallpapers/dune.png"),
-                wallpaper_named: true,
-                ..GreeterConfig::default()
-            }
-        );
-    }
-
-    /// Syntactically invalid TOML is the one case `parse` itself rejects —
-    /// `load_from` is what turns this `Err` into a full-default fallback
-    /// plus a warning.
-    #[test]
-    fn garbage_is_rejected_by_parse() {
-        let result = GreeterConfig::parse("this is not = valid [[[ toml");
-        assert!(result.is_err());
-    }
-
-    /// `load_from`'s fallback path, exercised directly against a temp file
-    /// so the "malformed file → full defaults" resilience rule is proven
-    /// end to end, not just at the `parse` layer.
-    #[test]
-    fn garbage_file_falls_back_to_defaults() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("modgud-test-garbage-{}.toml", std::process::id()));
-        std::fs::write(&path, "this is not = valid [[[ toml").unwrap();
-
-        let config = GreeterConfig::load_from(&path);
-
-        std::fs::remove_file(&path).ok();
+    fn a_file_that_cannot_be_read_gives_the_defaults_and_one_line() {
+        let folder = Folder::new();
+        std::fs::create_dir(folder.0.join("config.toml")).unwrap();
+        let (config, problems) = folder.load();
         assert_eq!(config, GreeterConfig::default());
+        assert_one_line_with(&problems, &["config.toml", "using the default settings"]);
     }
 
-    /// A path that doesn't exist at all falls back to defaults, not an
-    /// error and not a panic.
+    // ---- A file from an older version ------------------------------------
+
     #[test]
-    fn missing_file_falls_back_to_defaults() {
-        let path = std::env::temp_dir().join("modgud-test-definitely-missing.toml");
-        std::fs::remove_file(&path).ok();
+    fn an_old_file_is_not_read_and_one_line_says_so() {
+        for name in ["greeter.toml", "greeter.kdl"] {
+            let folder = Folder::new();
+            folder.write("config.toml", "[greeter]\nfailure-delay = 7\n");
+            let old = format!("old/{name}");
+            folder.write(&old, "show-sessions = true\n");
 
-        let config = GreeterConfig::load_from(&path);
+            let (config, problems) = folder.load();
 
-        assert_eq!(config, GreeterConfig::default());
+            assert_eq!(
+                config,
+                GreeterConfig {
+                    failure_delay: 7,
+                    ..GreeterConfig::default()
+                }
+            );
+            assert_one_line_with(&problems, &[&old, "no longer read", "old/config.toml"]);
+            let kept = std::fs::read_to_string(folder.0.join(&old)).unwrap();
+            assert_eq!(kept, "show-sessions = true\n", "{name} must stay as it is");
+        }
     }
 
-    /// A missing `greeter.toml` with a stale `greeter.kdl` in its place
-    /// still resolves to defaults (the hint is a warning, not an error), and
-    /// the detector itself reports the sibling — which is the part a test
-    /// can assert on without capturing stderr.
+    /// Both old files together still give one line, about the newer one.
     #[test]
-    fn a_stale_kdl_sibling_is_reported() {
-        let dir =
-            std::env::temp_dir().join(format!("modgud-test-stale-kdl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let toml_path = dir.join("greeter.toml");
-        let kdl_path = dir.join("greeter.kdl");
-        std::fs::write(&kdl_path, "greeter { show_sessions #true }").unwrap();
-
-        let found = warn_if_stale_kdl_sibling(&toml_path);
-        let config = GreeterConfig::load_from(&toml_path);
-
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(found, "the sibling greeter.kdl must be detected");
-        assert_eq!(config, GreeterConfig::default());
+    fn two_old_files_give_one_line() {
+        let folder = Folder::new();
+        folder.write("config.toml", "");
+        folder.write("old/greeter.toml", "");
+        folder.write("old/greeter.kdl", "");
+        assert_one_line_with(&folder.load().1, &["greeter.toml"]);
     }
 
-    /// No sibling, no hint — the ordinary "nobody wrote a config" case must
-    /// stay silent.
-    #[test]
-    fn no_stale_kdl_sibling_is_not_reported() {
-        let dir =
-            std::env::temp_dir().join(format!("modgud-test-no-stale-kdl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let toml_path = dir.join("greeter.toml");
+    // ---- Which file ------------------------------------------------------
 
-        let found = warn_if_stale_kdl_sibling(&toml_path);
+    /// Set for the process that [`load_as_process`] starts.
+    const CHILD: &str = "MODGUD_TEST_CONFIG_CHILD";
 
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(!found);
+    /// Load as the greeter does, from the variables of the process, with every
+    /// variable that names a folder pointing into `folder`.
+    ///
+    /// Teaching note: the environment belongs to the whole process, and tests
+    /// run as threads of one process, so a test that changed it would disturb
+    /// the others. Instead this starts the test program again, for the one test
+    /// below, with other variables.
+    fn load_as_process(folder: &Folder) -> String {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "config::tests::child_process", "--nocapture"])
+            .env(CHILD, "1")
+            .env("XDG_CONFIG_DIRS", folder.0.join("etc"))
+            .env("XDG_CONFIG_HOME", folder.0.join("user/config"))
+            .env("MIDGARD_CONFIG_DIR", folder.0.join("user/midgard"))
+            .env("HOME", folder.0.join("user/home"))
+            .env("MIDGARD_GREETER_CONFIG", folder.0.join("user/greeter.toml"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let loaded = stdout.split("LOADED ").nth(1);
+        let loaded = loaded.unwrap_or_else(|| panic!("the child printed no result: {stdout}"));
+        loaded.lines().next().unwrap().to_string()
     }
 
-    /// `$MIDGARD_GREETER_CONFIG` wins over the fixed `/etc/xdg/midgard/greeter.toml`
-    /// path when it names a non-empty value.
+    /// The other half of [`load_as_process`]. Does nothing in a normal run.
     #[test]
-    fn env_override_wins_over_the_default_path() {
-        let path = resolve_path(Some(OsString::from("/tmp/custom-greeter.toml")));
-        assert_eq!(path, PathBuf::from("/tmp/custom-greeter.toml"));
+    fn child_process() {
+        if std::env::var_os(CHILD).is_some() {
+            let loaded = load_from(&Config::system(), Path::new("/nonexistent"));
+            println!("LOADED {loaded:?}");
+        }
     }
 
-    /// An env var set to the empty string is treated as unset, not as a
-    /// literal empty path.
-    #[test]
-    fn empty_env_override_falls_back_to_the_default_path() {
-        let path = resolve_path(Some(OsString::from("")));
-        assert_eq!(path, PathBuf::from(DEFAULT_CONFIG_PATH));
+    fn printed(config: GreeterConfig) -> String {
+        format!("{:?}", (config, Vec::<String>::new()))
     }
 
-    /// Nothing set at all resolves to the fixed default path — never
-    /// `$HOME` or any XDG variable (the greeter's home is `/`).
     #[test]
-    fn unset_env_resolves_to_the_default_path() {
-        let path = resolve_path(None);
-        assert_eq!(path, PathBuf::from(DEFAULT_CONFIG_PATH));
+    fn a_missing_file_gives_the_defaults_and_logs_nothing() {
+        let loaded = load_as_process(&Folder::new());
+        assert_eq!(loaded, printed(GreeterConfig::default()));
+    }
+
+    #[test]
+    fn settings_come_from_the_system_folder_and_never_from_a_user() {
+        let folder = Folder::new();
+        for path in [
+            "user/midgard/config.toml",
+            "user/config/midgard/config.toml",
+            "user/home/.config/midgard/config.toml",
+        ] {
+            folder.write(path, "[greeter]\nshow-sessions = true\n");
+        }
+        // The variable that used to name another file.
+        folder.write("user/greeter.toml", "show-sessions = true\n");
+        let loaded = load_as_process(&folder);
+        assert_eq!(loaded, printed(GreeterConfig::default()));
+
+        folder.write("etc/midgard/config.toml", "[greeter]\nfailure-delay = 7\n");
+        let loaded = load_as_process(&folder);
+        let expected = GreeterConfig {
+            failure_delay: 7,
+            ..GreeterConfig::default()
+        };
+        assert_eq!(loaded, printed(expected));
     }
 }
