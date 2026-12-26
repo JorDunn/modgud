@@ -21,6 +21,7 @@ use midgard::theme::{Color as ThemeColor, Mode};
 use midgard::Theme;
 
 use crate::backend::{Password, Step};
+use crate::modules::battery::Battery;
 use crate::modules::focus::Move;
 use crate::modules::power::PowerAction;
 use crate::modules::reveal::{Choice, Effect, Message, Reveal};
@@ -389,5 +390,182 @@ fn no_corner_or_line_in_a_theme_file_makes_a_screen_panic() {
             draw(&mut renderer, greeter, false);
         }
         assert_eq!(theme.id.as_str(), id, "{extra}");
+    }
+}
+
+// ---- The top-right cluster -------------------------------------------
+
+/// Window sizes in logical pixels: landscape, the portrait size the fault was
+/// seen at, and both at a scale of 1.5.
+const ROOMS: [Size; 4] = [
+    Size::new(1920.0, 1080.0),
+    Size::new(1238.0, 1457.0),
+    Size::new(1280.0, 720.0),
+    Size::new(825.3, 971.3),
+];
+
+/// What the battery reads in these tests.
+const READING: &str = "55%";
+
+/// Errors logind could give: short, several lines long, and one long word.
+fn power_errors() -> [String; 3] {
+    [
+        "No.".to_string(),
+        "Could not suspend: the operation was refused by another program. ".repeat(6),
+        format!("Could not suspend: {}", "org.example.Refused".repeat(20)),
+    ]
+}
+
+/// Every piece of text on the screen and where it is.
+#[derive(Default)]
+struct Texts(Vec<(String, Rectangle)>);
+
+impl Operation for Texts {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+        self.0.push((text.to_string(), bounds));
+    }
+}
+
+/// The boxes in the layout that are squares of `side`.
+fn squares(layout: Layout<'_>, side: f32, found: &mut Vec<Rectangle>) {
+    let bounds = layout.bounds();
+    if bounds.size() == Size::new(side, side) {
+        found.push(bounds);
+    }
+    for child in layout.children() {
+        squares(child, side, found);
+    }
+}
+
+/// Where the parts of the cluster are.
+struct Cluster {
+    reading: Option<Rectangle>,
+    buttons: Vec<Rectangle>,
+    icons: Vec<Rectangle>,
+    error: Option<Rectangle>,
+}
+
+/// Lays out the screen at rest and finds the cluster.
+fn cluster(theme: &Theme, room: Size, battery: bool, error: Option<&str>) -> Cluster {
+    let (mut greeter, _) = Greeter::boot();
+    greeter.theme = theme.clone();
+    if battery {
+        greeter.battery = Battery::discharging(55.0);
+    }
+    if let Some(error) = error {
+        let failed = Message::PowerCompleted(Err(error.to_string()));
+        greeter.reveal.update(failed, Instant::now());
+    }
+
+    let renderer = renderer("tiny-skia");
+    let mut view = greeter.view();
+    let mut tree = Tree::new(&view);
+    let limits = layout::Limits::new(Size::ZERO, room);
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let layout = Layout::new(&node);
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, layout, &renderer, &mut texts);
+
+    let find = |wanted: &str| {
+        texts
+            .0
+            .iter()
+            .find(|(text, _)| text == wanted)
+            .map(|(_, bounds)| *bounds)
+    };
+    let (mut buttons, mut icons) = (Vec::new(), Vec::new());
+    squares(layout, theme.sizes.bare_icon_target, &mut buttons);
+    squares(layout, theme.sizes.icon_bare, &mut icons);
+    assert_eq!((buttons.len(), icons.len()), (3, 3));
+    Cluster {
+        reading: find(READING),
+        buttons,
+        icons,
+        error: error.and_then(find),
+    }
+}
+
+/// The space around a button for a focus ring drawn outside it.
+fn ring_room(theme: &Theme) -> f32 {
+    if theme.geometry.stroke.ring_offset > 0.0 {
+        midgard::style::container::focus_frame_padding(theme)
+    } else {
+        0.0
+    }
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+fn both_themes() -> [Theme; 2] {
+    [Theme::index(Mode::Light), Theme::classic(Mode::Dark)]
+}
+
+#[test]
+fn battery_and_power_buttons_sit_together_at_the_top_right() {
+    for theme in both_themes() {
+        for room in ROOMS {
+            let found = cluster(&theme, room, true, None);
+            let frame = ring_room(&theme);
+            let edge = theme.sizes.popover_padding + frame;
+            let gap = theme.sizes.lock_stack_gap;
+            let [first, second, third] = found.buttons[..] else {
+                panic!("three buttons");
+            };
+            assert!(close(third.x + third.width, room.width - edge), "{room:?}");
+            assert!(close(third.y, edge), "{room:?}");
+            assert!(close(second.x - first.x - first.width, gap + 2.0 * frame));
+            assert!(close(third.x - second.x - second.width, gap + 2.0 * frame));
+            let reading = found.reading.expect("a battery reading");
+            assert!(close(first.x - reading.x - reading.width, gap + frame));
+        }
+    }
+}
+
+#[test]
+fn the_battery_reading_lines_up_with_the_power_icons() {
+    for theme in both_themes() {
+        for room in ROOMS {
+            let found = cluster(&theme, room, true, None);
+            let reading = found.reading.expect("a battery reading");
+            for icon in found.icons {
+                assert!(
+                    close(reading.center_y(), icon.center_y()),
+                    "{} {room:?}: {} and {}",
+                    theme.id,
+                    reading.center_y(),
+                    icon.center_y()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_power_error_moves_nothing_and_is_not_cut() {
+    for theme in both_themes() {
+        for room in ROOMS {
+            for battery in [true, false] {
+                let rest = cluster(&theme, room, battery, None);
+                for error in power_errors() {
+                    let failed = cluster(&theme, room, battery, Some(&error));
+                    assert_eq!(failed.buttons, rest.buttons, "{room:?} {error}");
+                    assert_eq!(failed.reading, rest.reading, "{room:?} {error}");
+
+                    let line = failed.error.expect("the error is on screen");
+                    let edge = theme.sizes.popover_padding;
+                    assert!(close(line.x + line.width, room.width - edge), "{line:?}");
+                    assert!(line.x >= edge - 0.5, "{room:?} {line:?}");
+                    let button = rest.buttons.first().expect("a button");
+                    assert!(line.y >= button.y + button.height, "{line:?}");
+                }
+            }
+        }
     }
 }
