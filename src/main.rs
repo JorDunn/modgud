@@ -42,10 +42,10 @@
 //! texture finished uploading to the GPU" and "something actually asked
 //! for a redraw".
 //!
-//! **Layering**, back to front: an unconditional ink container (the
-//! wallpaper's fallback — if `self.wallpaper` is `None`, or the image layer
-//! above it draws nothing, the ink shows through with no `if`/`else` needed
-//! here), the wallpaper image when loaded (`ContentFit::Cover`), the §2
+//! **Layering**, back to front: an unconditional container in the theme's
+//! plain background color (the wallpaper's fallback — if `self.wallpaper` is
+//! `None`, or the image layer above it draws nothing, the color shows through
+//! with no `if`/`else` needed here), the wallpaper image when loaded (`ContentFit::Cover`), the §2
 //! lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake` once the
 //! reveal machine is awake), the centred clock/date column (`modules::clock`)
 //! plus the reveal surface and the backend-error message when present, and the
@@ -125,7 +125,7 @@ use iced::widget::{column, container, image, row, stack, text, Space};
 use iced::{window, Center, ContentFit, Element, Fill, Task};
 use midgard::convert::{ui_font_regular, ColorExt};
 use midgard::style::container::{scrim, ScrimKind};
-use midgard::theme::{Mode, TypeRole};
+use midgard::theme::TypeRole;
 use midgard::{style, to_iced_theme, Chrome, Theme};
 
 use backend::{Backend, Step, StepFuture};
@@ -142,7 +142,12 @@ mod config;
 mod greetd;
 mod modules;
 mod state_file;
+mod system_theme;
 mod wallpaper;
+
+/// Draws every screen without a display, to test what a theme can do to it.
+#[cfg(test)]
+mod screen_tests;
 
 /// The scripted greetd server (`src/bin/fake-greetd.rs`). Compiled into this
 /// binary **only under `cfg(test)`** so `greetd.rs`'s tests can drive a real
@@ -236,8 +241,9 @@ fn exit_code(result: iced::Result, handed_off: bool) -> ExitCode {
 /// the users, the sessions and the saved state itself.
 struct Greeter {
     /// The design-system theme, built once at boot and bridged to
-    /// `iced::Theme` by [`Greeter::theme`] on every render. Fixed for now to
-    /// Classic in dark mode: no `theme.toml` is read.
+    /// `iced::Theme` by [`Greeter::theme`] on every render. The machine's
+    /// selected theme and mode, or Index in light mode when none is set; see
+    /// `system_theme.rs`.
     theme: Theme,
     /// Read once in `boot`, never re-read (`docs/ARCHITECTURE.md`,
     /// "Decisions", Config row). `wallpaper`/`state_dir` are consumed at boot
@@ -249,8 +255,8 @@ struct Greeter {
     config: GreeterConfig,
     /// The §7 wallpaper ground. `None` until `Message::WallpaperLoaded`
     /// delivers a handle (or forever, on any decode failure) — either way,
-    /// `None` means "draw ink instead", the same fallback for every case
-    /// (see `wallpaper.rs`'s doc comment).
+    /// `None` means "draw the plain background instead", the same fallback for
+    /// every case (see `wallpaper.rs`'s doc comment).
     wallpaper: Option<image::Handle>,
     /// Redraw ticks left in the post-load warm-up burst. Zero — the steady
     /// state — means the warm-up subscription is not armed at all.
@@ -348,7 +354,7 @@ impl Greeter {
         });
 
         let greeter = Greeter {
-            theme: Theme::classic(Mode::Dark),
+            theme: system_theme::load(),
             config,
             wallpaper: None,
             wallpaper_warmup: 0,
@@ -367,9 +373,8 @@ impl Greeter {
 
     /// Bridges the Midgard `Theme` into the `iced::Theme` the renderer
     /// wants (`to_iced_theme`'s own doc comment covers the palette
-    /// mapping). Kept on `Greeter` rather than read fresh here because a
-    /// theme read from the system's files is one built at boot, not a
-    /// fresh default every render.
+    /// mapping). Kept on `Greeter` rather than read fresh here because the
+    /// theme comes from the system's files, which are read once at boot.
     fn theme(&self) -> iced::Theme {
         to_iced_theme(&self.theme, Chrome::Shell)
     }
@@ -389,10 +394,11 @@ impl Greeter {
 
             // The wallpaper decode resolved, off the UI thread. `None`
             // means "nothing configured" or "failed to decode" — both draw
-            // ink, per the fallback contract `wallpaper.rs` documents.
+            // the plain background, per the fallback contract `wallpaper.rs`
+            // documents.
             Message::WallpaperLoaded(handle) => {
                 // Arm the warm-up burst only when there is actually a
-                // texture to upload — a `None` wallpaper stays ink forever,
+                // texture to upload — a `None` wallpaper stays `None` forever,
                 // so extra frames would be pure waste.
                 self.wallpaper_warmup = if handle.is_some() {
                     WALLPAPER_WARMUP_FRAMES
@@ -571,13 +577,13 @@ impl Greeter {
         }
     }
 
-    /// Back to front: ink (the wallpaper's fallback and the base layer
-    /// regardless), the wallpaper image when loaded, the §7 at-rest scrim,
+    /// Back to front: the theme's plain background (the wallpaper's fallback
+    /// and the base layer regardless), the wallpaper image when loaded, the §7 at-rest scrim,
     /// the centred clock/date column (plus a connect-failure message, if
     /// any), and the top-right battery cluster. See this file's module doc
     /// comment for the full layering rationale.
     fn view(&self) -> Element<'_, Message> {
-        let ink = container(Space::new().width(Fill).height(Fill))
+        let ground = container(Space::new().width(Fill).height(Fill))
             .width(Fill)
             .height(Fill)
             .style(style::container::surface(&self.theme, Chrome::Shell));
@@ -619,7 +625,7 @@ impl Greeter {
             .center_x(Fill)
             .center_y(Fill);
 
-        let mut layers = stack![ink];
+        let mut layers = stack![ground];
         if let Some(wallpaper) = &self.wallpaper {
             layers = layers.push(
                 image(wallpaper.clone())
@@ -628,7 +634,7 @@ impl Greeter {
                     .content_fit(ContentFit::Cover),
             );
         }
-        // §2's two lock/greeter scrims: `LockRest` at rest (dark enough for
+        // §2's two lock/greeter scrims: `LockRest` at rest (strong enough for
         // the clock to stay readable on any wallpaper), `LockAwake` once
         // anything is asked of the user.
         let scrim_kind = if self.reveal.is_awake() {

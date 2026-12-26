@@ -58,8 +58,8 @@
 //! [`GreeterConfig::default`]. Defaults:
 //!
 //!   - `wallpaper` — `/usr/share/midgard/wallpaper.png`. No image is shipped
-//!     there, so the plain ink background is the normal default. Passed to
-//!     `wallpaper::load`, which falls back to ink on any failure — this
+//!     there, so the theme's plain background is the normal default. Passed to
+//!     `wallpaper::load`, which falls back to that on any failure — this
 //!     loader does not check the path exists.
 //!   - `session-command` — `niri-session`. Whitespace-split by
 //!     `modules::session`; this loader hands back the raw string.

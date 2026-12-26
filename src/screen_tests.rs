@@ -1,0 +1,270 @@
+//! Tests that draw the real login screens without a display.
+//!
+//! A theme file can hold any number, and some of them make the renderer panic.
+//! A panic on this surface keeps people from logging in, so these tests draw
+//! every screen with such numbers and look at the result.
+
+// Test code, not a runtime path; see `main.rs`'s test module.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::Instant;
+
+use iced::advanced::renderer::{self, Headless};
+use iced::advanced::widget::{operation, Id, Operation, Tree};
+use iced::advanced::{clipboard, layout, Layout, Renderer as _, Shell};
+use iced::{mouse, window, Color, Event, Font, Pixels, Rectangle, Size};
+use midgard::avatar::Avatar;
+use midgard::theme::Mode;
+use midgard::Theme;
+
+use crate::backend::{Password, Step};
+use crate::modules::power::PowerAction;
+use crate::modules::reveal::{Choice, Effect, Message, Reveal};
+use crate::modules::session::Session;
+use crate::modules::users::{Roster, User};
+use crate::system_theme::tests::Machine;
+use crate::{state_file, Greeter, GreeterConfig};
+
+/// The made-up screen. Big enough for every part of the layout.
+const SCREEN: Size<u32> = Size::new(900, 700);
+
+/// One moment of a login, ready to draw.
+struct Screen {
+    name: &'static str,
+    greeter: Greeter,
+}
+
+/// Every kind of screen, with everything on it that has a border, a corner
+/// or an icon.
+fn every_screen() -> Vec<Screen> {
+    let now = Instant::now();
+    let screen = |name, steps: &dyn Fn(&mut Reveal)| {
+        let (mut greeter, _) = Greeter::boot();
+        let mut reveal = Reveal::new(
+            &GreeterConfig::default(),
+            &state_file::State::default(),
+            now,
+            0,
+        );
+        reveal.set_users(roster());
+        reveal.set_sessions(["Niri", "Sway"].map(session).into());
+        steps(&mut reveal);
+        greeter.reveal = reveal;
+        Screen { name, greeter }
+    };
+    let wake = |reveal: &mut Reveal| {
+        reveal.update(Message::Woke, now);
+    };
+    let prompt = |reveal: &mut Reveal| {
+        wake(reveal);
+        let effect = reveal.update(Message::TileChosen(Choice::User(0)), now);
+        answer(reveal, &effect, question(), now);
+    };
+    let submit = |reveal: &mut Reveal| {
+        prompt(reveal);
+        reveal.update(Message::Changed(Password::new("typed".to_string())), now);
+        reveal.update(Message::Submitted, now)
+    };
+
+    vec![
+        screen("rest", &|_| {}),
+        screen("rest, a power button armed", &|reveal| {
+            reveal.update(Message::PowerChosen(PowerAction::Reboot), now);
+        }),
+        screen("rest, a power button focused, a power error", &|reveal| {
+            reveal.update(Message::PowerCompleted(Err("No.".to_string())), now);
+            reveal.update(Message::PowerFocused(PowerAction::Suspend), now);
+        }),
+        screen("tiles", &wake),
+        screen("session pills, one focused", &|reveal| {
+            wake(reveal);
+            reveal.update(Message::SessionChosen(1), now);
+        }),
+        screen("username field", &|reveal| {
+            wake(reveal);
+            reveal.update(Message::TileChosen(Choice::NotListed), now);
+        }),
+        screen("password prompt", &|reveal| {
+            prompt(reveal);
+            reveal.update(Message::Changed(Password::new("typed".to_string())), now);
+        }),
+        screen("waiting for greetd, with a message", &|reveal| {
+            let effect = submit(reveal);
+            answer(reveal, &effect, Step::Info("Touch it.".to_string()), now);
+        }),
+        screen("password rejected", &|reveal| {
+            let effect = submit(reveal);
+            answer(reveal, &effect, Step::Failed("No.".to_string()), now);
+        }),
+        screen("starting", &|reveal| {
+            let effect = submit(reveal);
+            answer(reveal, &effect, Step::Success, now);
+        }),
+    ]
+}
+
+fn question() -> Step {
+    Step::Prompt {
+        secret: true,
+        text: "Password:".to_string(),
+    }
+}
+
+/// Hands the machine greetd's `step` as the answer to `effect`.
+fn answer(reveal: &mut Reveal, effect: &Effect, step: Step, now: Instant) {
+    let (Effect::CreateSession(request, _) | Effect::Respond(request, _)) = effect else {
+        panic!("{effect:?} asks greetd nothing");
+    };
+    reveal.update(Message::Step(*request, step), now);
+}
+
+fn roster() -> Roster {
+    let photo = iced::widget::image::Handle::from_rgba(96, 96, vec![200; 96 * 96 * 4]);
+    let user = |(uid, name, avatar): (u32, &str, Avatar)| User {
+        name: name.to_string(),
+        display_name: name.to_string(),
+        uid,
+        avatar,
+    };
+    Roster {
+        users: [
+            (1000, "ada", Avatar::Initials("A".to_string())),
+            (1001, "bob", Avatar::Photo(photo)),
+        ]
+        .map(user)
+        .into(),
+    }
+}
+
+fn session(name: &str) -> Session {
+    Session {
+        name: name.to_string(),
+        exec: vec![name.to_string()],
+        desktop_names: Vec::new(),
+    }
+}
+
+fn renderer(backend: &str) -> iced::Renderer {
+    iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+        Font::DEFAULT,
+        Pixels(16.0),
+        Some(backend),
+    ))
+    .expect("the renderer needs no display")
+}
+
+/// Where the text field is, if there is one.
+#[derive(Default)]
+struct Field(Option<Rectangle>, Option<Id>);
+
+impl Operation for Field {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn text_input(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn operation::TextInput) {
+        *self = Field(Some(bounds), id.cloned());
+    }
+}
+
+/// Draws `greeter` and returns the pixels. A text field looks different when
+/// it is focused and when the pointer is on it, so `focused` picks one.
+fn draw(renderer: &mut iced::Renderer, greeter: &Greeter, focused: bool) -> Vec<u8> {
+    let room = Size::new(SCREEN.width as f32, SCREEN.height as f32);
+    let bounds = Rectangle::with_size(room);
+
+    let mut view = greeter.view();
+    let mut tree = Tree::new(&view);
+    let limits = layout::Limits::new(Size::ZERO, room);
+    let node = view.as_widget_mut().layout(&mut tree, renderer, &limits);
+    let layout = Layout::new(&node);
+
+    let widget = view.as_widget_mut();
+    let mut field = Field::default();
+    widget.operate(&mut tree, layout, renderer, &mut field);
+    let mut cursor = mouse::Cursor::Unavailable;
+    if let Field(Some(bounds), Some(id)) = field {
+        if focused {
+            let mut focus = operation::focusable::focus::<()>(id);
+            widget.operate(&mut tree, layout, renderer, &mut focus);
+        } else {
+            cursor = mouse::Cursor::Available(bounds.center());
+        }
+    }
+
+    // iced works out whether a widget is hovered, focused or disabled when it
+    // handles an event, not when it draws.
+    let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+    let mut messages = Vec::new();
+    widget.update(
+        &mut tree,
+        &redraw,
+        layout,
+        cursor,
+        renderer,
+        &mut clipboard::Null,
+        &mut Shell::new(&mut messages),
+        &bounds,
+    );
+
+    renderer.reset(bounds);
+    let style = renderer::Style {
+        text_color: Color::BLACK,
+    };
+    let theme = greeter.theme();
+    widget.draw(&tree, renderer, &theme, &style, layout, cursor, &bounds);
+    renderer.screenshot(SCREEN, 1.0, Color::BLACK)
+}
+
+/// libmidgard sets no upper limit on a theme's line height. Nothing on these
+/// screens uses it, so even a huge one must change nothing. If this fails,
+/// something started to use it, and it needs a limit in `system_theme.rs`.
+#[test]
+fn a_huge_line_height_does_not_change_any_screen() {
+    let mut renderer = renderer("tiny-skia");
+    for Screen { name, mut greeter } in every_screen() {
+        // The clock on the screen may move on between two drawings, so
+        // compare within one minute; it can only move on once.
+        let same = (0..2).any(|_| {
+            greeter.theme = Theme::index(Mode::Light);
+            let normal = draw(&mut renderer, &greeter, true);
+            greeter.theme.typography.line_height = f32::MAX;
+            draw(&mut renderer, &greeter, true) == normal
+        });
+        assert!(same, "{name} changed");
+    }
+}
+
+/// The corners and lines that a theme file sets and these screens draw.
+fn theme_with(radius: &str, control: &str, ring: &str, offset: &str) -> String {
+    format!(
+        "[geometry.radius]\navatar = {radius}\ncontrol = {radius}\nrow = {radius}\n\
+         tile = {radius}\n[geometry.stroke]\nhairline = {control}\n\
+         control_border = {control}\nring = {ring}\nring_offset = {offset}\n"
+    )
+}
+
+/// The software renderer panics on some corners and lines. Whatever a theme
+/// file asks for, the theme that comes out of loading it must draw. The first
+/// two are refused; the others are the ends of what is accepted.
+#[test]
+fn no_corner_or_line_in_a_theme_file_makes_a_screen_panic() {
+    let machine = Machine::new("draw");
+    let mut renderer = renderer("tiny-skia");
+    let mut screens = every_screen();
+    for (extra, id) in [
+        (theme_with("-inf", "1", "2", "2"), "index"),
+        (theme_with("-3.4e38", "1", "2", "2"), "index"),
+        (theme_with("0", "-inf", "0", "-inf"), "mine"),
+        (theme_with("inf", "24", "24", "64"), "mine"),
+    ] {
+        machine.select_index_with(&extra);
+        let (theme, _) = machine.load();
+        for Screen { greeter, .. } in &mut screens {
+            greeter.theme = theme.clone();
+            draw(&mut renderer, greeter, true);
+            draw(&mut renderer, greeter, false);
+        }
+        assert_eq!(theme.id.as_str(), id, "{extra}");
+    }
+}
