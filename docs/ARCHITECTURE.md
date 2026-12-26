@@ -174,6 +174,8 @@ Authenticating ──Step::Failed──▶ Delaying                 (Cancel)
 
 Prompting ──Enter──▶ Authenticating                       (Respond(password))
 Delaying ──delay over──▶ Creating, same user              (CreateSession)
+Delaying, failure-delay 0 ──reply to the cancel, or a tick──▶ Creating,
+    same user                                             (CreateSession)
 
 Creating, Prompting, Authenticating, Delaying
     ──Escape or 30 s idle──▶ Cancelling                   (Cancel)
@@ -196,11 +198,19 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
     five. The count survives a return to rest. The field stays visible but
     disabled, with a countdown. When it ends, Modgud sends `create_session`
     again for the same user.
+-   **No failure delay.** With `failure-delay = 0` the message says "Incorrect
+    password." and names no wait. The field is disabled until greetd has
+    answered the cancel and asked its new question. The message stays up
+    until the user types. If greetd has not answered the cancel by the next
+    timer tick, the `create_session` queues behind it, and the screen says
+    that the login service is busy.
 -   **A failed login is cancelled at once.** The update that takes the error
     also asks for the `cancel_session`, so it is in the queue ahead of the next
     `create_session`, whatever the user does next. No state waits for its reply.
     `update` drops that reply before any state sees it, with no warning, also
     when it is an error. It does not change the message or the failure delay.
+    The one exception is `failure-delay = 0`: the arrival of the reply, whatever
+    it says, moves `Delaying` on to the retry.
 -   **Late replies.** Only the reply to the newest request can change anything.
     `update` drops a reply to an older one before any state sees it. A reply to
     the newest request that arrives in `Idle`, `Selecting`, `Prompting` or
