@@ -160,7 +160,7 @@ use midgard::widget::text::error as error_text;
 use midgard::{avatar, Chrome, Theme};
 
 use crate::backend::{Password, Step};
-use crate::config::GreeterConfig;
+use crate::config::{GreeterConfig, MAX_FAILURE_DELAY_SECS};
 use crate::modules::focus::{self, FocusTarget};
 use crate::modules::power::{self, PowerAction};
 use crate::modules::session;
@@ -1167,7 +1167,10 @@ impl Reveal {
         // delay): a field that vanished for the delay and came back would make
         // the whole stack jump. `answer_field` renders it disabled because
         // only `Prompting` accepts input.
-        self.delay_until = Some(now + delay);
+        // `Instant + Duration` panics on overflow, `checked_add` does not.
+        // `failure_delay` keeps the delay short, so the fallback (no wait) is
+        // out of reach on a real clock.
+        self.delay_until = Some(now.checked_add(delay).unwrap_or(now));
         self.rejected_until = Some(now + REJECTED_FOR);
         self.message = Some(Notice::error(countdown_copy(delay)));
         self.state = State::Delaying;
@@ -2027,14 +2030,20 @@ fn field_padding(t: &Theme) -> iced::Padding {
 
 /// `failure_delay × min(failures, 5)` — the escalating, greeter-side delay
 /// (`docs/ARCHITECTURE.md`, "Reveal state machine").
+///
+/// `config.rs` already limits the setting; `base` is limited here too, so that
+/// no `GreeterConfig`, however it was built, can overflow the arithmetic.
 fn failure_delay(base: Duration, failures: u32) -> Duration {
-    base * failures.min(MAX_FAILURE_MULTIPLIER)
+    base.min(Duration::from_secs(MAX_FAILURE_DELAY_SECS))
+        .saturating_mul(failures.min(MAX_FAILURE_MULTIPLIER))
 }
 
 /// The wrong-password copy. Rounded **up** so the last second still reads
 /// "1 s" rather than "0 s".
 fn countdown_copy(remaining: Duration) -> String {
-    let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+    let seconds = remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() > 0));
     format!("Incorrect password. Try again in {seconds} s.")
 }
 
@@ -2414,6 +2423,52 @@ mod tests {
         // Capped at five failures' worth.
         assert_eq!(failure_delay(base, 6), Duration::from_secs(10));
         assert_eq!(failure_delay(base, 99), Duration::from_secs(10));
+    }
+
+    /// The arithmetic holds for any number, not only for what `config.rs`
+    /// lets through.
+    #[test]
+    fn the_failure_delay_arithmetic_takes_the_largest_values() {
+        assert_eq!(
+            failure_delay(Duration::MAX, u32::MAX),
+            Duration::from_secs(300)
+        );
+        assert_eq!(failure_delay(Duration::MAX, 0), Duration::ZERO);
+        assert!(countdown_copy(Duration::MAX).contains("Try again in"));
+    }
+
+    /// Adding the delay to the clock used to overflow on the first wrong
+    /// password.
+    #[tokio::test]
+    async fn the_largest_failure_delay_does_not_panic_on_a_wrong_password() {
+        let mut harness = Harness::with_config(
+            vec![
+                Step::Prompt {
+                    secret: true,
+                    text: "Password:".to_string(),
+                },
+                Step::Failed("no".to_string()),
+            ],
+            &["jordan"],
+            GreeterConfig {
+                failure_delay: u64::MAX,
+                ..GreeterConfig::default()
+            },
+            SavedState::default(),
+        );
+
+        harness.choose_first_user().await;
+        harness.type_and_submit("wrong").await;
+
+        assert_eq!(harness.reveal.state, State::Delaying);
+        assert_eq!(
+            harness.reveal.delay_until,
+            Some(harness.now + Duration::from_secs(60))
+        );
+        assert_eq!(
+            harness.reveal.message.as_deref(),
+            Some("Incorrect password. Try again in 60 s.")
+        );
     }
 
     #[tokio::test]

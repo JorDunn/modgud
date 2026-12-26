@@ -191,11 +191,11 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
     keep the machine in `Authenticating`, so a second answer cannot be sent.
 -   **Empty input is not an attempt.** An empty username or password is not
     sent, because each failure can count toward an account lockout.
--   **Failure delay.** `failure-delay` (2 seconds by default) times the number of
-    failed answers since the greeter started, counting at most five. The count
-    survives a return to rest. The field stays visible but disabled, with a
-    countdown. When it ends, Modgud sends `create_session` again for the same
-    user.
+-   **Failure delay.** `failure-delay` (2 seconds by default, at most 60) times
+    the number of failed answers since the greeter started, counting at most
+    five. The count survives a return to rest. The field stays visible but
+    disabled, with a countdown. When it ends, Modgud sends `create_session`
+    again for the same user.
 -   **A failed login is cancelled at once.** The update that takes the error
     also asks for the `cancel_session`, so it is in the queue ahead of the next
     `create_session`, whatever the user does next. No state waits for its reply.
@@ -260,8 +260,7 @@ Binding. A change that breaks one of these is a security defect.
 6.  **`Woke` carries no key content.**
 7.  **No panic on a runtime path**: no `unwrap`, `expect`, `panic!` or
     indexing. Clippy enforces the first two. The one accepted exception is the
-    wallpaper cache header, whose length is checked before it is sliced. See
-    "Open risks" for a known gap.
+    wallpaper cache header, whose length is checked before it is sliced.
 8.  **No `dev-*` cargo feature.** `fake-greetd` is the development bypass, and it
     refuses to bind the real greetd's socket.
 
@@ -280,9 +279,6 @@ Binding. A change that breaks one of these is a security defect.
 
 ## Open risks
 
--   **A huge `failure-delay` can panic.** The value has no upper limit, and
-    adding the delay to the clock after a wrong password can overflow. Only root
-    can set it. [#12](https://github.com/JorDunn/modgud/issues/12) covers this.
 -   **No login on a real machine is on record.** Logins, the power buttons and
     suspend passed in a virtual machine with the real greetd 0.10.3; the results
     are on [#7](https://github.com/JorDunn/modgud/issues/7). The polkit rule is
