@@ -193,9 +193,9 @@ const SESSION_FAILED_WINDOW_SECS: u64 = 60;
 const SESSION_FAILED_COPY: &str = "The last session ended unexpectedly.";
 
 /// What the surface says between `start_session` and process exit —
-/// style guide §7's greeter row: `Title` (44 px serif) "Starting
-/// niri…". Rendered by [`Reveal::starting_view`], not the shared
-/// [`Reveal::message`] line: `hand_off` deliberately leaves `message`
+/// "Starting niri…" (`docs/ARCHITECTURE.md`, "Decisions", Handoff row), in
+/// style guide §1's `Title` type role (44 px). Rendered by
+/// [`Reveal::starting_view`], not the shared [`Reveal::message`] line: `hand_off` deliberately leaves `message`
 /// untouched, so this copy is the *only* thing on screen while `Starting`.
 const STARTING_COPY: &str = "Starting niri…";
 
@@ -771,7 +771,8 @@ impl Reveal {
 
             // ---- Idle ------------------------------------------------
             //
-            // §7 is "click or **any** key reveals", and `event_to_message`
+            // The Reveal row of `docs/ARCHITECTURE.md`'s "Decisions": a click,
+            // a tap or any key except Escape wakes. `event_to_message`
             // routes Tab, Enter and the arrows to their own messages before
             // the machine ever sees them — so all three have to wake the
             // surface too, or the greeter would sit at the clock under a user
@@ -1053,8 +1054,8 @@ impl Reveal {
             Step::Success => self.hand_off(now),
             // This session cannot continue; only a fresh one can. The
             // payload is PAM's own wording ("pam_authenticate: Authentication
-            // failure") and is deliberately **not** shown: §7's copy for this
-            // is the countdown below.
+            // failure") and is deliberately **not** shown: what this shows
+            // is the countdown below (`docs/ARCHITECTURE.md`, "Failure delay").
             Step::Failed(_) => self.fail(now),
             Step::Unavailable(copy) => self.abandon_and_release(copy, now),
         }
@@ -1082,7 +1083,7 @@ impl Reveal {
     /// **Deliberately does not touch [`Self::message`].** Unlike every
     /// other transition in this module, the `Starting` surface is not the
     /// message line at all — it is [`Self::starting_view`]'s dedicated
-    /// `Title` text (style guide §7). Leaving `message` as it was
+    /// `Title` text (style guide §1). Leaving `message` as it was
     /// (cleared, in every real path here — `submit`/`step_while_answering`
     /// already cleared it before `Step::Success` could arrive) keeps the
     /// two rendering paths from ever fighting over the same line.
@@ -1530,8 +1531,8 @@ impl Reveal {
     /// `Selecting` (session choice belongs with the rest of the pre-login
     /// picks — tiles and the username field — not mid-conversation), only when
     /// `show_sessions` is configured, and only when there is more than one
-    /// session to choose between (style guide §7: "Session pills only when
-    /// configured, and only when more than one session is installed" — a lone
+    /// session to choose between (style guide §7: "Session choices only when
+    /// configured and more than one session is installed" — a lone
     /// session has nothing to select).
     fn session_pill_count(&self) -> usize {
         if self.state == State::Selecting && self.show_sessions && self.sessions.sessions.len() > 1
@@ -1658,8 +1659,8 @@ impl Reveal {
                 if self.username_field_open {
                     stack = stack.push(self.username_field(t));
                 }
-                // Style guide §7: "a session list as ivory pills below the
-                // field" — drawn last in this column regardless of whether
+                // Style guide §7's session choices, as pills below the
+                // field — drawn last in this column regardless of whether
                 // the field itself is open, so the row's position does not
                 // jump depending on tile vs. "Not listed?" state.
                 if self.session_pill_count() > 0 {
@@ -1735,10 +1736,10 @@ impl Reveal {
     /// reboot, suspend) plus their shared caption. **Rendered
     /// unconditionally by `main.rs`**, regardless of [`Self::is_awake`] —
     /// see this module's doc comment, "The power cluster ignores this
-    /// machine's own state". Each button's "one shared label" (style
-    /// guide §7) shows either its plain name (hovered/focused) or
-    /// [`PowerAction::confirm_copy`] (armed); a D-Bus failure from the
-    /// last attempt renders below the row instead.
+    /// machine's own state". Each button's label (style guide §8,
+    /// "Bare-icon menu") shows either its plain name (hovered/focused) or
+    /// [`PowerAction::confirm_copy`] (armed); a D-Bus failure from the last
+    /// attempt renders below the row instead.
     pub fn power_view(&self, t: &Theme) -> Element<'_, Message> {
         let mut cluster = row![].spacing(t.sizes.lock_stack_gap).align_y(Center);
 
@@ -1853,8 +1854,8 @@ impl Reveal {
         strip.into()
     }
 
-    /// The session-pill row: style guide §7's "ivory pills below the field",
-    /// one per [`Self::sessions`] entry, terracotta when selected. Only ever
+    /// The session-pill row, style guide §7's session choices: pills below the
+    /// field, one per [`Self::sessions`] entry, filled when selected. Only ever
     /// reached through [`Self::view`]'s `Selecting` arm, guarded by
     /// [`Self::session_pill_count`] — see that method's doc comment for the
     /// three-way gate.
@@ -1913,8 +1914,8 @@ impl Reveal {
         stack.into()
     }
 
-    /// The `Starting`/`Exiting` surface: style guide §7's screen title —
-    /// `Title` (44 px), the display (serif) face, centred over the
+    /// The `Starting`/`Exiting` surface: a full-screen title, style guide §1's
+    /// `Title` role (44 px) in the display face, centred over the
     /// `LockAwake` scrim `main.rs` already draws for every awake state. Unlike
     /// [`Self::account`]'s `InputLarge`-sized text, this is the same
     /// visual weight as [`crate::modules::clock::Clock`]'s at-rest clock line
@@ -2020,7 +2021,7 @@ fn failure_delay(base: Duration, failures: u32) -> Duration {
     base * failures.min(MAX_FAILURE_MULTIPLIER)
 }
 
-/// §7's wrong-password copy. Rounded **up** so the last second still reads
+/// The wrong-password copy. Rounded **up** so the last second still reads
 /// "1 s" rather than "0 s".
 fn countdown_copy(remaining: Duration) -> String {
     let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
@@ -2086,8 +2087,8 @@ pub fn event_to_message(event: &iced::Event) -> Option<Message> {
             Key::Named(Named::ArrowRight) => Some(Message::FocusMoved(focus::Move::Right)),
             Key::Named(Named::ArrowUp) => Some(Message::FocusMoved(focus::Move::Up)),
             Key::Named(Named::ArrowDown) => Some(Message::FocusMoved(focus::Move::Down)),
-            // Any other key at all — §7's "click or any key reveals". The
-            // key itself is dropped here and never reaches the machine.
+            // Any other key at all wakes (`docs/ARCHITECTURE.md`, Reveal row).
+            // The key itself is dropped here and never reaches the machine.
             _ => Some(Message::Woke),
         },
         iced::Event::Mouse(Mouse::ButtonPressed(_)) => Some(Message::Woke),
@@ -3093,9 +3094,9 @@ mod tests {
     }
 
     #[test]
-    fn the_starting_copy_matches_the_style_guide() {
-        // Style guide §7's literal wording for the greeter row's screen
-        // title. Pinned as its own assertion so a future edit to the
+    fn the_starting_copy_matches_the_architecture_doc() {
+        // The literal wording in `docs/ARCHITECTURE.md`'s Handoff row.
+        // Pinned as its own assertion so a future edit to the
         // constant has to touch this test deliberately.
         assert_eq!(STARTING_COPY, "Starting niri…");
     }

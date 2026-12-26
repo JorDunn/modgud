@@ -1,5 +1,5 @@
-//! The greeter's centred clock + date (style guide §7 "Greeter": "Wallpaper
-//! | Identical to lock plus a user list and a session list ..."). A direct
+//! The greeter's centred clock + date (style guide §7 "Greeter": "The lock
+//! screen without temperature. ..."). A direct
 //! port of saola-lockscreen's `modules::clock` — same stateless-module
 //! shape, same minute-aligned `subscription()`, same testability rule:
 //! `view` reads `Local::now()` once per render and hands the timestamp to a
