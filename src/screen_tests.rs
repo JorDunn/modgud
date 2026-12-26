@@ -10,7 +10,7 @@
 // Test code, not a runtime path; see `main.rs`'s test module.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::{operation, Id, Operation, Tree};
@@ -282,6 +282,48 @@ fn screens_with(theme: &Theme, color: fn(&mut Theme) -> &mut ThemeColor) -> Vec<
             draws_in(&mut renderer, &mut greeter, color).then_some(name)
         })
         .collect()
+}
+
+/// The ring is all that is left of a refused password once the delay is over,
+/// so this looks at the drawn field, in the theme's danger color.
+#[test]
+fn the_prompt_after_a_refused_password_is_ringed_in_the_danger_color() {
+    for theme in [Theme::index(Mode::Light), Theme::classic(Mode::Light)] {
+        let mut renderer = renderer("tiny-skia");
+        let now = Instant::now();
+        let (mut greeter, _) = Greeter::boot();
+        greeter.theme = theme;
+        let mut reveal = Reveal::new(
+            &GreeterConfig::default(),
+            &state_file::State::default(),
+            now,
+            0,
+        );
+        reveal.set_users(roster());
+        reveal.update(Message::Woke, now);
+        let effect = reveal.update(Message::TileChosen(Choice::User(0)), now);
+        answer(&mut reveal, &effect, question(), now);
+        reveal.update(Message::Changed(Password::new("typed".to_string())), now);
+        let effect = reveal.update(Message::Submitted, now);
+        answer(&mut reveal, &effect, Step::Failed("No.".to_string()), now);
+        let later = now + Duration::from_secs(2);
+        let effect = reveal.update(Message::FailureDelayElapsed, later);
+        answer(&mut reveal, &effect, question(), later);
+        greeter.reveal = reveal;
+
+        // The delay's countdown line is gone, so only the ring can be in the
+        // danger color.
+        assert!(draws_in(&mut renderer, &mut greeter, |t| {
+            &mut t.shell.status.danger
+        }));
+
+        greeter
+            .reveal
+            .update(Message::Tick, later + Duration::from_secs(2));
+        assert!(!draws_in(&mut renderer, &mut greeter, |t| {
+            &mut t.shell.status.danger
+        }));
+    }
 }
 
 #[test]

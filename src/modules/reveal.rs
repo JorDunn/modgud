@@ -181,7 +181,9 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_secs(1);
 
 /// How long the field keeps its rejected (danger-colored ring) styling after a
-/// failure.
+/// wrong password, counted from the next question: the library draws the ring
+/// only on a field that accepts input. [`TICK`] ends it, so it can stay up to
+/// one tick longer.
 const REJECTED_FOR: Duration = Duration::from_millis(1_200);
 
 /// The failure-delay multiplier's ceiling: `failure_delay × min(failures, 5)`
@@ -565,7 +567,9 @@ pub struct Reveal {
     failures: u32,
     /// When the current failure delay runs out.
     delay_until: Option<Instant>,
-    /// When the field's rejected styling reverts.
+    /// When the field's rejected styling reverts. `Some` from a wrong password
+    /// on: [`Self::ask`] starts the time again when the field can show the
+    /// ring, so until then only the `Some` counts and the time may pass.
     rejected_until: Option<Instant>,
     /// Last user activity, for the idle timeout.
     last_activity: Instant,
@@ -1085,6 +1089,11 @@ impl Reveal {
     /// greetd asked a question: show it and let the field take the answer.
     fn ask(&mut self, secret: bool, text: String, now: Instant) -> Effect {
         self.clear_secret();
+        // A refused password is still to be shown. A first question has none,
+        // and `submit` has cleared it for a follow-up one.
+        if self.rejected_until.is_some() {
+            self.rejected_until = Some(now + REJECTED_FOR);
+        }
         self.prompt = Some(Prompt { secret, text });
         self.state = State::Prompting;
         self.focus = FocusTarget::Field;
@@ -1203,8 +1212,6 @@ impl Reveal {
     /// session once it runs out. [`Self::fail`] has already asked greetd to let
     /// go of the failed one.
     fn count_down(&mut self, now: Instant) -> Effect {
-        self.expire_rejection(now);
-
         // Belt and braces: the longest delay is
         // `failure_delay × 5` = 10 s by default, well inside the 30 s idle
         // timeout, so this branch is normally unreachable. It exists so a
@@ -1355,6 +1362,8 @@ impl Reveal {
         self.prompt = None;
         self.username = None;
         self.delay_until = None;
+        // This login is over, so the next field has refused nothing.
+        self.rejected_until = None;
         self.message = (!copy.is_empty()).then(|| Notice::error(copy));
         self.state = State::Selecting;
         self.last_activity = now;
@@ -2006,8 +2015,9 @@ impl Reveal {
         field.into()
     }
 
-    /// greetd's answer field. Disabled while a response is in flight, and
-    /// wearing the rejected ring for [`REJECTED_FOR`] after a failure.
+    /// greetd's answer field. Disabled while a response is in flight. After a
+    /// wrong password, the next question's field wears the rejected ring for
+    /// [`REJECTED_FOR`].
     fn answer_field(&self, t: &Theme, prompt: &Prompt) -> Element<'_, Message> {
         // Only `Prompting` accepts input: in `Authenticating` a response is
         // already in flight, and in `Delaying` the attempt is being waited
@@ -5108,6 +5118,169 @@ mod tests {
             assert_eq!(login.reveal.state, State::Idle);
             assert!(login.reveal.password.is_empty());
             assert!([&cancel, &create, &second].iter().all(|r| !r.is_finished()));
+        }
+    }
+
+    // ---- The red ring after a wrong password (issue #34) -------------------
+
+    /// What `answer_field` draws: the library shows the ring only on a field
+    /// that accepts input, and only `Prompting` does.
+    fn ring_shows(reveal: &Reveal) -> bool {
+        reveal.state == State::Prompting && reveal.rejected_until.is_some()
+    }
+
+    /// A machine that has just taken a wrong password. Its greetd accepts the
+    /// next one.
+    async fn refused(failure_delay: u64) -> Harness {
+        let config = GreeterConfig {
+            failure_delay,
+            ..GreeterConfig::default()
+        };
+        let mut harness = Harness::with_config(
+            password_ok(),
+            &["alice", "bob"],
+            config,
+            SavedState::default(),
+        );
+        drive_to(&mut harness, State::Delaying).await;
+        harness
+    }
+
+    /// Takes a refused machine to `Creating`, one second at a time. The
+    /// `create_session` is not answered yet.
+    fn end_the_delay(harness: &mut Harness) {
+        if harness.reveal.base_failure_delay.is_zero() {
+            let reply = harness.reply(Step::Success); // the cancel's own reply
+            let _ = harness.reveal.update(reply, harness.now);
+        }
+        while harness.reveal.state == State::Delaying {
+            harness.advance(TICK);
+            let _ = harness
+                .reveal
+                .update(Message::FailureDelayElapsed, harness.now);
+        }
+        assert_eq!(harness.reveal.state, State::Creating);
+    }
+
+    fn answer_with(harness: &mut Harness, step: Step) {
+        let reply = harness.reply(step);
+        let _ = harness.reveal.update(reply, harness.now);
+    }
+
+    fn a_question() -> Step {
+        Step::Prompt {
+            secret: true,
+            text: "Password:".to_string(),
+        }
+    }
+
+    fn tick_after(harness: &mut Harness, wait: Duration) {
+        assert!(harness.reveal.ticks(), "no timer would send this tick");
+        harness.advance(wait);
+        let _ = harness.reveal.update(Message::Tick, harness.now);
+    }
+
+    #[tokio::test]
+    async fn the_ring_shows_on_the_new_prompt_and_a_tick_ends_it() {
+        for delay in [0, 2, 10] {
+            let mut harness = refused(delay).await;
+            end_the_delay(&mut harness);
+            answer_with(&mut harness, a_question());
+            assert!(ring_shows(&harness.reveal), "delay {delay}");
+
+            tick_after(&mut harness, Duration::from_millis(1_000));
+            assert!(ring_shows(&harness.reveal), "delay {delay}");
+
+            tick_after(&mut harness, Duration::from_millis(200));
+            assert_eq!(harness.reveal.state, State::Prompting);
+            assert!(!ring_shows(&harness.reveal), "delay {delay}");
+        }
+    }
+
+    /// The time counts from the new prompt, not from the refusal or the end of
+    /// the delay: greetd can be slow to ask.
+    #[tokio::test]
+    async fn a_slow_greetd_does_not_use_up_the_rings_time() {
+        for delay in [0, 2, 10] {
+            let mut harness = refused(delay).await;
+            end_the_delay(&mut harness);
+            tick_after(&mut harness, Duration::from_secs(5));
+            answer_with(&mut harness, a_question());
+
+            tick_after(&mut harness, Duration::from_millis(1_000));
+            assert!(ring_shows(&harness.reveal), "delay {delay}");
+        }
+    }
+
+    /// With no delay, a cancel that greetd is slow to answer leaves the retry
+    /// to the delay's timer.
+    #[tokio::test]
+    async fn the_ring_survives_a_retry_that_a_late_tick_started() {
+        let mut harness = refused(0).await;
+        harness.advance(Duration::from_secs(5));
+        let _ = harness
+            .reveal
+            .update(Message::FailureDelayElapsed, harness.now);
+        assert_eq!(harness.reveal.state, State::Creating);
+        answer_with(&mut harness, a_question());
+        assert!(ring_shows(&harness.reveal));
+    }
+
+    #[tokio::test]
+    async fn a_message_before_the_new_prompt_does_not_lose_the_ring() {
+        let mut harness = refused(2).await;
+        end_the_delay(&mut harness);
+        answer_with(&mut harness, Step::Info("Touch the reader.".to_string()));
+        answer_with(&mut harness, a_question());
+        assert!(ring_shows(&harness.reveal));
+    }
+
+    #[tokio::test]
+    async fn typing_clears_the_ring() {
+        let mut harness = refused(2).await;
+        end_the_delay(&mut harness);
+        answer_with(&mut harness, a_question());
+        let typed = Message::Changed(Password::new("a".to_string()));
+        let _ = harness.reveal.update(typed, harness.now);
+        assert!(!ring_shows(&harness.reveal));
+    }
+
+    #[tokio::test]
+    async fn no_ring_after_escape_and_a_new_start() {
+        for user in [0, 1] {
+            let mut harness = refused(2).await;
+            let _ = harness.reveal.update(Message::Dismissed, harness.now);
+            answer_with(&mut harness, Step::Success);
+            assert_eq!(harness.reveal.state, State::Idle);
+
+            let _ = harness.reveal.update(Message::Woke, harness.now);
+            let _ = harness
+                .reveal
+                .update(Message::TileChosen(Choice::User(user)), harness.now);
+            answer_with(&mut harness, a_question());
+            assert_eq!(harness.reveal.rejected_until, None, "user {user}");
+        }
+    }
+
+    /// An error on the retry ends this login. The next one, whoever it is for,
+    /// starts with no ring.
+    #[tokio::test]
+    async fn no_ring_on_the_login_after_an_error_on_the_retry() {
+        for step in [
+            Step::Failed("Locked.".to_string()),
+            Step::Unavailable("gone".to_string()),
+        ] {
+            let mut harness = refused(2).await;
+            end_the_delay(&mut harness);
+            answer_with(&mut harness, step);
+            assert_eq!(harness.reveal.state, State::Selecting);
+            assert_eq!(harness.reveal.rejected_until, None);
+
+            let _ = harness
+                .reveal
+                .update(Message::TileChosen(Choice::User(1)), harness.now);
+            answer_with(&mut harness, a_question());
+            assert!(!ring_shows(&harness.reveal));
         }
     }
 
