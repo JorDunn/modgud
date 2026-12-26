@@ -33,7 +33,7 @@ Binding. Each row is the current behavior.
 | Battery | Shown when a battery is present: glyph and percentage, in the accent text color while charging. |
 | Temperature | Not shown, as the style guide asks. Outdoor temperature would need a network call from the login screen. |
 | Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
-| Config | TOML at `/etc/xdg/midgard/greeter.toml`, or the file named by `$MIDGARD_GREETER_CONFIG`. Read once at start. A bad file or value gives a warning and the default, never a failure to start. |
+| Config | The `[greeter]` table of `midgard/config.toml` in the system config folders (`$XDG_CONFIG_DIRS`, `/etc/xdg` by default), found and parsed by `midgard-config`. The first file that exists is used; files are not merged. A user's own folders are never read. Read once at start. A file that cannot be read or is not valid TOML gives one warning and the default settings; a bad value gives one warning and costs only that setting. Never a failure to start. The older `/etc/xdg/midgard/greeter.toml` is not read, and gives one warning while it is there. |
 | State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
 | Idle | swayidle, started by the greeter's niri config, turns the monitors off after 300 seconds. |
@@ -50,7 +50,7 @@ development-only binary in the same crate.
 src/
 ├── main.rs             # iced app: state, messages, subscriptions, view layering,
 │                       # Effect → Task translation, the exit code
-├── config.rs           # greeter.toml → GreeterConfig
+├── config.rs           # [greeter] in config.toml → GreeterConfig
 ├── backend.rs          # Backend trait, Step, Password; FakeBackend for tests
 ├── greetd.rs           # GreetdBackend: the socket at $GREETD_SOCK
 ├── wallpaper.rs        # decode, downscale, cache under the state folder

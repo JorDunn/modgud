@@ -9,11 +9,10 @@
 //! itself is created by tmpfiles.d (`0750 greeter greeter`), not by this
 //! crate.
 //!
-//! This file was KDL until 2026-09-06 — see `config.rs`'s module doc comment
-//! for the format decision. The key names were already hyphenated and carried
-//! over unchanged; the wrapping `state { }` node did not, for the same reason
-//! `greeter.toml` dropped its own wrapper (nothing but this crate ever reads
-//! the file).
+//! This file was KDL until 2026-09-06 — see the `toml` line's comment in
+//! `Cargo.toml` for the format decision. The key names were already hyphenated and carried
+//! over unchanged; the wrapping `state { }` node did not, because nothing but
+//! this crate ever reads the file.
 //!
 //! # Schema
 //!
