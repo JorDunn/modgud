@@ -207,9 +207,10 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
     password." and names no wait. The field is disabled until greetd has
     answered the cancel and asked its new question. The message stays up
     until the user types, unless greetd sends an info or error message before
-    the new question, which replaces it. If greetd has not answered the cancel
-    by the next timer tick, the `create_session` queues behind it, and the
-    screen says that the login service is busy.
+    the new question, which replaces it, or accepts the retry without a
+    question, which clears it. If greetd has not answered the cancel by the
+    next timer tick, the `create_session` queues behind it, and the screen says
+    that the login service is busy.
 -   **A failed login is cancelled at once.** The update that takes the error
     also asks for the `cancel_session`, so it is in the queue ahead of the next
     `create_session`, whatever the user does next. No state waits for its reply.
