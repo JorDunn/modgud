@@ -272,17 +272,37 @@ enum NoticeKind {
 struct Notice {
     kind: NoticeKind,
     text: String,
+    /// The greeter's own "Incorrect password." line, which is out of date as
+    /// soon as a login succeeds. greetd's lines and the greeter's other
+    /// errors are not marked.
+    refusal: bool,
 }
 
 impl Notice {
     fn info(text: String) -> Self {
         let kind = NoticeKind::Info;
-        Notice { kind, text }
+        Notice {
+            kind,
+            text,
+            refusal: false,
+        }
     }
 
     fn error(text: String) -> Self {
         let kind = NoticeKind::Error;
-        Notice { kind, text }
+        Notice {
+            kind,
+            text,
+            refusal: false,
+        }
+    }
+
+    /// The error line for a wrong password.
+    fn refused(text: String) -> Self {
+        Notice {
+            refusal: true,
+            ..Notice::error(text)
+        }
     }
 }
 
@@ -1103,10 +1123,10 @@ impl Reveal {
 
     /// The session is configured: record the start and hand off to greetd.
     ///
-    /// Clears [`Self::message`]: the view draws that line under
-    /// [`Self::starting_view`]'s title too, and whatever is still there is
-    /// about the login so far. With no failure delay, that can be "Incorrect
-    /// password." when greetd accepts the retry without a question.
+    /// The view draws [`Self::message`] under [`Self::starting_view`]'s title
+    /// too. greetd's own lines stay there, such as a password expiry warning.
+    /// The "Incorrect password." line goes: with no failure delay, it is still
+    /// up when greetd accepts the retry without a question.
     fn hand_off(&mut self, now: Instant) -> Effect {
         // An out-of-range `selected_session` (an empty list, or a stale
         // index) reads the same as "nothing configured" — `NO_SESSION_
@@ -1134,7 +1154,7 @@ impl Reveal {
 
         self.clear_secret();
         self.prompt = None;
-        self.message = None;
+        self.message = self.message.take().filter(|notice| !notice.refusal);
         self.state = State::Starting;
         self.last_activity = now;
 
@@ -1201,7 +1221,7 @@ impl Reveal {
         } else {
             countdown_copy(delay)
         };
-        self.message = Some(Notice::error(copy));
+        self.message = Some(Notice::refused(copy));
         self.state = State::Delaying;
         Effect::Cancel(self.release_session())
     }
@@ -1233,7 +1253,7 @@ impl Reveal {
 
         // Redraw the countdown. `remaining` is rounded up so the copy never
         // says "0 s".
-        self.message = Some(Notice::error(countdown_copy(remaining)));
+        self.message = Some(Notice::refused(countdown_copy(remaining)));
         Effect::None
     }
 
@@ -5293,6 +5313,26 @@ mod tests {
             answer_with(&mut harness, Step::Success);
             assert_eq!(harness.reveal.state, State::Starting);
             assert_eq!(harness.reveal.message_line(), None, "delay {delay}");
+        }
+    }
+
+    /// What greetd said on the way to success, such as a password expiry
+    /// warning, stays under "Starting niri…".
+    #[tokio::test]
+    async fn greetds_own_lines_stay_up_at_the_hand_off() {
+        const LINE: &str = "Your password will expire in 3 days";
+        for (step, kind) in [
+            (Step::Info(LINE.to_string()), NoticeKind::Info),
+            (Step::Error(LINE.to_string()), NoticeKind::Error),
+        ] {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            drive_to(&mut harness, State::Authenticating).await;
+            answer_with(&mut harness, step);
+            answer_with(&mut harness, Step::Success);
+
+            assert_eq!(harness.reveal.state, State::Starting);
+            assert_eq!(harness.reveal.message_line(), Some(LINE));
+            assert_eq!(harness.reveal.message_kind(), kind);
         }
     }
 
