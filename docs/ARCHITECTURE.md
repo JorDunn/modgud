@@ -21,7 +21,7 @@ Binding. Each row is the current behavior.
 | Backend | greetd IPC only, through `greetd_ipc` with its `tokio-codec` feature. No PAM library. |
 | Host | greetd runs `niri -c /etc/greetd/niri-greeter.kdl` as the `greeter` user. That config runs `modgud`, then `niri msg action quit --skip-confirmation` once `modgud` ends, whatever its exit code. |
 | Window | One plain iced 0.14 window. Both the window settings and a niri rule on the app ID `io.nodetwo.Midgard.Greeter` make it fullscreen. No session lock, no layer shell. Close requests are ignored. |
-| Displays | The window opens on one output, which niri picks. The others show niri's plain Ink background, `#0C0A00`. Scaling is iced's job; the laptop lid is niri's. |
+| Displays | The window opens on one output, which niri picks. The others show the background color in the greeter's niri config, a dark `#0C0A00` whatever the theme is. Scaling is iced's job; the laptop lid is niri's. |
 | Sessions | One session by default, from `session-command` (`niri-session`). With `show-sessions = true`, the list comes from `/usr/share/wayland-sessions/*.desktop`, and falls back to `session-command` when that yields nothing. Session pills show only while picking a user, and only when there is more than one session. |
 | Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. `show-user-list = false` (default `true`) hides every tile. With no tiles to show, for that reason or any other, the username field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
 | User discovery | AccountsService on the system bus. On any failure, the whole list comes from `/etc/passwd` instead. |
@@ -32,13 +32,13 @@ Binding. Each row is the current behavior.
 | Power | Shut down, restart and suspend through logind on the system bus, always with `interactive = false`. A polkit rule in `contrib/` allows them for the `greeter` user. Each needs a second activation between 250 ms and 3 s after the first. |
 | Battery | Shown when a battery is present: glyph and percentage, in the accent text color while charging. |
 | Temperature | Not shown, as the style guide asks. Outdoor temperature would need a network call from the login screen. |
-| Wallpaper | No image is shipped, and the plain Ink background is the intended default. To add one, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to plain Ink, with a warning, except a missing file at the default path that the config does not name. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
+| Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
 | Config | TOML at `/etc/xdg/midgard/greeter.toml`, or the file named by `$MIDGARD_GREETER_CONFIG`. Read once at start. A bad file or value gives a warning and the default, never a failure to start. |
 | State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
 | Idle | swayidle, started by the greeter's niri config, turns the monitors off after 300 seconds. |
 | Accessibility | A complete keyboard path with a visible focus ring. No screen-reader support. |
-| Theme | `libmidgard` v2.4.1, without its `live` feature. The theme is fixed to Classic in dark mode. Every color, size and widget style comes from the library; a missing one is added there, not here. |
+| Theme | `libmidgard` v2.4.1, without its `live` feature, so the greeter needs no session bus and never writes the system color scheme. The theme and mode come from `midgard/theme.toml` in the system config folders (`$XDG_CONFIG_DIRS`, `/etc/xdg` by default), and themes that are not built in from `midgard/themes/` in the system data folders (`$XDG_DATA_DIRS`). A user's own folders are never read. Read once at start. With no `theme.toml`, the look is the library's default, Index in light mode. A bad file gives that look, and a bad theme gives Index in the selected mode, each with one warning. Every color, size and widget style comes from the library; a missing one is added there, not here. |
 | Development | A scripted greetd server, `src/bin/fake-greetd.rs`, and a nested niri. No cargo feature bypasses the login. |
 
 ## Module map
@@ -55,6 +55,7 @@ src/
 ├── greetd.rs           # GreetdBackend: the socket at $GREETD_SOCK
 ├── wallpaper.rs        # decode, downscale, cache under the state folder
 ├── state_file.rs       # state.toml, read and atomic write
+├── system_theme.rs     # theme.toml and theme files → the Midgard Theme
 ├── fake_server.rs      # the scripted greetd server, shared by the tests and fake-greetd
 ├── bin/fake-greetd.rs  # command line around fake_server.rs
 └── modules/
@@ -265,7 +266,9 @@ Binding. A change that breaks one of these is a security defect.
 ## Environment
 
 -   The `greeter` user's home is `/`. Every writable path is under `state-dir`,
-    and no path comes from `$HOME` or an XDG variable.
+    and no path comes from `$HOME`, `$MIDGARD_CONFIG_DIR` or a user's XDG
+    variable, such as `$XDG_CONFIG_HOME`. The two system ones, `$XDG_CONFIG_DIRS`
+    and `$XDG_DATA_DIRS`, are read to find files, never to write any.
 -   greetd names its socket `/run/greetd.sock` or `/run/greetd-<pid>.sock`.
 -   The GPU render node must be open to the `greeter` user. Where it is mode
     `0660`, enable the `render` group line in the tmpfiles config.

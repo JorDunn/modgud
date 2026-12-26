@@ -25,9 +25,9 @@
 //! is shipped, so nothing at the default path, with no `wallpaper` key in the
 //! config, returns `None` without a word.
 //!
-//! `None` reaching `main.rs`'s `Greeter::view` means "draw the ink surface
-//! instead," the same fallback in every case; callers do not need to (and must
-//! not) distinguish them. A greeter must always come up (`CLAUDE.md`'s panic-surface rule), so
+//! `None` reaching `main.rs`'s `Greeter::view` means "draw the theme's plain
+//! background instead," the same fallback in every case; callers do not need to
+//! (and must not) distinguish them. A greeter must always come up (`CLAUDE.md`'s panic-surface rule), so
 //! nothing here panics, unwraps, or expects on a path fed by a config file
 //! or a file on disk.
 //!
@@ -114,7 +114,7 @@ pub fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Hand
         Err(err) => {
             if is_worth_a_warning(&err, named_by_config) {
                 eprintln!(
-                    "modgud: wallpaper {} is not readable ({err}) — falling back to ink",
+                    "modgud: wallpaper {} is not readable ({err}) — showing the plain background",
                     path.display()
                 );
             }
@@ -138,7 +138,7 @@ pub fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Hand
         Ok(bytes) => bytes,
         Err(err) => {
             eprintln!(
-                "modgud: wallpaper {} is not readable ({err}) — falling back to ink",
+                "modgud: wallpaper {} is not readable ({err}) — showing the plain background",
                 path.display()
             );
             return None;
@@ -147,7 +147,7 @@ pub fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Hand
 
     let Some(image) = image::load_from_memory(&bytes).ok() else {
         eprintln!(
-            "modgud: wallpaper {} could not be decoded as an image — falling back to ink",
+            "modgud: wallpaper {} could not be decoded as an image — showing the plain background",
             path.display()
         );
         return None;
@@ -157,7 +157,7 @@ pub fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Hand
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
         eprintln!(
-            "modgud: wallpaper {} decoded to an empty image — falling back to ink",
+            "modgud: wallpaper {} decoded to an empty image — showing the plain background",
             path.display()
         );
         return None;
@@ -274,7 +274,7 @@ fn scale_to_cap(image: DynamicImage, cap: u32) -> DynamicImage {
 /// OS thread plus a oneshot channel so a missing runtime degrades to "the
 /// wallpaper takes a beat longer" rather than a panic. Never
 /// security-relevant — the worst outcome of every failure path here is
-/// still just the ink fallback — but the crate's no-panic-on-a-runtime-path
+/// still just the plain background — but the crate's no-panic-on-a-runtime-path
 /// rule applies uniformly regardless of stakes.
 pub fn load_task(
     path: PathBuf,

@@ -6,7 +6,7 @@ screen. Its command and package name is `modgud`; `midgard-greeter` is
 an alias for the command.
 
 The login screen looks like the Midgard lock screen. The login screen shows
-a clock and a date, on a plain dark background or on your own wallpaper.
+a clock and a date, on the theme's plain background or on your own wallpaper.
 Unlike the lock screen, it shows no temperature, as the style guide asks.
 Below the clock and date, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
@@ -151,7 +151,7 @@ sudo install -Dm644 contrib/niri-greeter.kdl /etc/greetd/niri-greeter.kdl
 # Done.
 ```
 
-This step is optional. Modgud ships no wallpaper, and the plain dark
+This step is optional. Modgud ships no wallpaper, and the theme's plain
 background is the intended default. To show an image instead, put your own
 file at this path. See "The wallpaper note" below.
 
@@ -224,9 +224,27 @@ hide-users = ["gdm", "sddm"]
 # Every other key uses its own default.
 ```
 
+The theme has a file of its own, `/etc/xdg/midgard/theme.toml`. It names
+the theme and the mode for the whole machine. A user's own theme does not
+change the login screen.
+
+```toml
+theme = "classic"
+mode = "dark"
+# The built-in themes are "index" and "classic". The mode is "light", "dark"
+# or "auto", which takes the theme's own default.
+```
+
+Classic looks the same in both modes here, because its login screen is always
+dark.
+
+Without this file, the login screen shows Index in light mode. Put any other
+theme at `/usr/share/midgard/themes/<theme>.toml`. If Modgud cannot use the
+file or the theme, it shows Index and writes one warning to its log.
+
 The config key `wallpaper` names the path to the background image. Its
 default is `/usr/share/midgard/wallpaper.png`. Modgud ships no image there,
-and the plain dark background is the intended default. To add an image,
+and the theme's plain background is the intended default. To add an image,
 install it at that path, or set this key to its path. The `greeter` user must
 be able to read the file.
 
