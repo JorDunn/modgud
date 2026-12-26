@@ -198,11 +198,18 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
     five. The count survives a return to rest. The field stays visible but
     disabled, with a countdown. When it ends, Modgud sends `create_session`
     again for the same user.
+-   **The red ring.** After a wrong password, the field wears the theme's
+    rejected ring when greetd's next question arrives, for 1.2 seconds or until
+    the user types. The timer ticks once a second, so it can stay up to one
+    second longer. It cannot start earlier, because the library draws no ring
+    on a disabled field. A login that ends before that question drops it.
 -   **No failure delay.** With `failure-delay = 0` the message says "Incorrect
     password." and names no wait. The field is disabled until greetd has
     answered the cancel and asked its new question. The message stays up
-    until the user types. If greetd has not answered the cancel by the next
-    timer tick, the `create_session` queues behind it, and the screen says
+    until the user types, unless greetd sends an info or error message before
+    the new question, which replaces it, or accepts the retry without a
+    question, which clears it. If greetd has not answered the cancel by the
+    next timer tick, the `create_session` queues behind it, and the screen says
     that the login service is busy.
 -   **A failed login is cancelled at once.** The update that takes the error
     also asks for the `cancel_session`, so it is in the queue ahead of the next
