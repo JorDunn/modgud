@@ -47,8 +47,10 @@
 //!     there, so the theme's plain background is the normal default. Passed to
 //!     `wallpaper::load`, which falls back to that on any failure — this
 //!     loader does not check the path exists.
-//!   - `session-command` — `niri-session`. Whitespace-split by
-//!     `modules::session`; this loader hands back the raw string.
+//!   - `session-command` — `niri-session`. A command line, with quotes around
+//!     an argument that has a space. A value that
+//!     `modules::session::parse_command` refuses is no good; this loader hands
+//!     back the raw string.
 //!   - `show-sessions` — `false`. Session pills stay hidden until turned on.
 //!   - `show-user-list` — `true`. User tiles show by default.
 //!   - `hide-users` — empty. An array of usernames to exclude, regardless of
@@ -86,6 +88,8 @@ use midgard_config::Config;
 use serde::{Deserialize, Deserializer};
 use toml::Value;
 
+use crate::modules::session::parse_command;
+
 /// Our table in the shared `config.toml`.
 const TABLE: &str = "greeter";
 
@@ -118,9 +122,8 @@ pub struct GreeterConfig {
     /// normal (no image is shipped), so only a named one gets a warning.
     pub wallpaper_named: bool,
     /// `session-command = "cmd"` — the default session when `show-sessions` is
-    /// off, or when no `.desktop` file names it explicitly. Consumed
-    /// whitespace-split by `modules::session`; this loader keeps it as one
-    /// string.
+    /// off, or when discovery finds no usable `.desktop` file. Parsed by
+    /// `modules::session`; this loader keeps it as one string.
     pub session_command: String,
     /// `show-sessions = true|false` — whether the session-pill row is
     /// offered at all.
@@ -272,6 +275,24 @@ impl Table {
         None
     }
 
+    /// Like [`Table::read`], for a command line. The warning gives the
+    /// parser's own reason, so that whoever reads it knows what to change.
+    fn read_command(&mut self, name: &str) -> Option<String> {
+        let command = self.read(name, "a command in quotes", |value| {
+            value.as_str().map(str::to_string)
+        })?;
+        match parse_command(&command) {
+            Ok(_) => Some(command),
+            Err(reason) => {
+                self.warnings.push(format!(
+                    "{name} {} cannot be used: {reason} — using the default for it",
+                    Value::String(command)
+                ));
+                None
+            }
+        }
+    }
+
     fn read_bool(&mut self, name: &str) -> Option<bool> {
         self.read(name, "true or false", Value::as_bool)
     }
@@ -291,14 +312,11 @@ impl From<Table> for GreeterSettings {
         let config = GreeterConfig {
             wallpaper_named: table.values.contains_key("wallpaper"),
             wallpaper: table.read_path("wallpaper").unwrap_or(default.wallpaper),
-            // An empty command would give an empty session list, and
-            // `modules::reveal::Reveal::hand_off` would then cancel every login
-            // (M-3 in docs/REVIEW-v0.1.md).
+            // An empty command, or one that cannot be parsed, would give an
+            // empty session list, and `modules::reveal::Reveal::hand_off` would
+            // then cancel every login (M-3 in docs/REVIEW-v0.1.md).
             session_command: table
-                .read("session-command", "a command in quotes", |value| {
-                    let command = value.as_str()?;
-                    (!command.trim().is_empty()).then(|| command.to_string())
-                })
+                .read_command("session-command")
                 .unwrap_or(default.session_command),
             show_sessions: table
                 .read_bool("show-sessions")
@@ -548,8 +566,31 @@ mod tests {
             "failure-delay = -1",
             "session-command = \"\"",
             "session-command = \"   \"",
+            "session-command = \"sway 'open\"",
+            "session-command = 'sway \"open'",
+            "session-command = \"-l sway\"",
+            "session-command = \"~/bin/sway\"",
+            "session-command = \"$HOME/bin/sway\"",
+            "session-command = \"/home/$USER/bin/sway\"",
+            "session-command = \"/opt/`uname`/sway\"",
+            "session-command = \"/opt/sway-*/sway\"",
+            "session-command = \"/opt/sway-?/sway\"",
+            "session-command = \"/opt/sway-[0-9]/sway\"",
         ] {
             assert_costs_only_itself(line);
+        }
+    }
+
+    #[test]
+    fn a_session_command_that_cannot_be_parsed_is_reported_with_the_reason() {
+        for (command, reason) in [
+            ("A=b niri", "has an ="),
+            ("sway 'open", "a quote is not closed"),
+            ("~/bin/sway", "starts with ~"),
+        ] {
+            let (config, problems) = load(format!("[greeter]\nsession-command = \"{command}\"\n"));
+            assert_eq!(config, GreeterConfig::default());
+            assert_one_line_with(&problems, &["session-command", command, reason]);
         }
     }
 
