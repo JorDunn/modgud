@@ -275,6 +275,24 @@ impl Table {
         None
     }
 
+    /// Like [`Table::read`], for a command line. The warning gives the
+    /// parser's own reason, so that whoever reads it knows what to change.
+    fn read_command(&mut self, name: &str) -> Option<String> {
+        let command = self.read(name, "a command in quotes", |value| {
+            value.as_str().map(str::to_string)
+        })?;
+        match parse_command(&command) {
+            Ok(_) => Some(command),
+            Err(reason) => {
+                self.warnings.push(format!(
+                    "{name} {} cannot be used: {reason} — using the default for it",
+                    Value::String(command)
+                ));
+                None
+            }
+        }
+    }
+
     fn read_bool(&mut self, name: &str) -> Option<bool> {
         self.read(name, "true or false", Value::as_bool)
     }
@@ -298,15 +316,7 @@ impl From<Table> for GreeterSettings {
             // empty session list, and `modules::reveal::Reveal::hand_off` would
             // then cancel every login (M-3 in docs/REVIEW-v0.1.md).
             session_command: table
-                .read(
-                    "session-command",
-                    "a command that names a program and closes every quote",
-                    |value| {
-                        let command = value.as_str()?;
-                        parse_command(command).ok()?;
-                        Some(command.to_string())
-                    },
-                )
+                .read_command("session-command")
                 .unwrap_or(default.session_command),
             show_sessions: table
                 .read_bool("show-sessions")
@@ -558,8 +568,24 @@ mod tests {
             "session-command = \"   \"",
             "session-command = \"sway 'open\"",
             "session-command = 'sway \"open'",
+            "session-command = \"-l sway\"",
+            "session-command = \"~/bin/sway\"",
+            "session-command = \"$HOME/bin/sway\"",
         ] {
             assert_costs_only_itself(line);
+        }
+    }
+
+    #[test]
+    fn a_session_command_that_cannot_be_parsed_is_reported_with_the_reason() {
+        for (command, reason) in [
+            ("A=b niri", "has an ="),
+            ("sway 'open", "a quote is not closed"),
+            ("~/bin/sway", "starts with ~"),
+        ] {
+            let (config, problems) = load(format!("[greeter]\nsession-command = \"{command}\"\n"));
+            assert_eq!(config, GreeterConfig::default());
+            assert_one_line_with(&problems, &["session-command", command, reason]);
         }
     }
 

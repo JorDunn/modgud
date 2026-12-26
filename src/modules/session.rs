@@ -80,10 +80,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// `XDG_CURRENT_DESKTOP`'s value for this session (its desktop names, or
-    /// `niri`). The XDG desktop-entry spec joins a `DesktopNames` list with
-    /// `:`, so this does too, rather than inventing a different separator for
-    /// the environment variable.
     /// `Backend::start_session`'s `cmd`: [`Session::exec`] quoted for a shell.
     ///
     /// Teaching note: greetd takes a list, but does not run it as one. Its
@@ -95,6 +91,10 @@ impl Session {
         self.exec.iter().map(|arg| shell_quote(arg)).collect()
     }
 
+    /// `XDG_CURRENT_DESKTOP`'s value for this session (its desktop names, or
+    /// `niri`). The XDG desktop-entry spec joins a `DesktopNames` list with
+    /// `:`, so this does too, rather than inventing a different separator for
+    /// the environment variable.
     pub fn xdg_current_desktop(&self) -> String {
         if self.desktop_names.is_empty() {
             DEFAULT_DESKTOP_NAME.to_string()
@@ -113,6 +113,9 @@ pub enum CommandError {
     /// Nothing is left to run, or the program's name is empty.
     NoProgram,
     EqualsInProgram,
+    /// `-`, `~` or `$`: greetd's `exec` would take `-` as an option of its
+    /// own, and `~` and `$` stay as written, so no such program is found.
+    ProgramStartsWith(char),
     /// A command cannot be handed to the system with this character in it.
     NulCharacter,
 }
@@ -126,8 +129,20 @@ impl std::fmt::Display for CommandError {
             }
             CommandError::UnknownFieldCode(None) => f.write_str("a % stands alone"),
             CommandError::NoProgram => f.write_str("it names no program"),
-            CommandError::EqualsInProgram => f.write_str("the program's name has an ="),
+            CommandError::EqualsInProgram => f.write_str(
+                "the program's name has an =; to set a variable, use \
+                 env NAME=value program, or sh -c \"...\"",
+            ),
             CommandError::NulCharacter => f.write_str("it has a NUL character"),
+            CommandError::ProgramStartsWith('-') => f.write_str(
+                "the program's name starts with -, which the shell would read as an \
+                 option; name the program first, or use sh -c \"...\"",
+            ),
+            CommandError::ProgramStartsWith(first) => write!(
+                f,
+                "the program's name starts with {first}, which is not expanded; give \
+                 the full path, or use sh -c \"...\""
+            ),
         }
     }
 }
@@ -135,9 +150,10 @@ impl std::fmt::Display for CommandError {
 /// Splits a command line into the program and its arguments, and takes the
 /// quotes off.
 ///
-/// Spaces, tabs and line breaks separate arguments. Inside double quotes a
-/// backslash before `"`, `` ` ``, `$` or `\` gives that character, and before
-/// anything else it is kept.
+/// Spaces, tabs and line breaks separate arguments. Outside quotes a backslash
+/// makes the next character an ordinary one, so `my\ file` is one argument.
+/// Inside double quotes a backslash before `"`, `` ` ``, `$` or `\` gives that
+/// character, and before anything else it is kept.
 ///
 /// The specification only allows double quotes around a whole argument. This
 /// also reads single quotes (everything up to the next one is literal) and
@@ -186,6 +202,8 @@ fn split_arguments(command: &str) -> Result<Vec<String>, CommandError> {
                     other => arg.push(other),
                 }
             },
+            // At the very end there is no next character, and it stays.
+            '\\' => arg.push(chars.next().unwrap_or('\\')),
             other => arg.push(other),
         }
     }
@@ -193,11 +211,14 @@ fn split_arguments(command: &str) -> Result<Vec<String>, CommandError> {
     Ok(args)
 }
 
+/// Refuses a program that could only fail after the password, when it is too
+/// late to fall back to another command.
 fn check_program(args: &[String]) -> Result<(), CommandError> {
-    match args.first() {
+    let program = args.first().ok_or(CommandError::NoProgram)?;
+    match program.chars().next() {
         None => Err(CommandError::NoProgram),
-        Some(program) if program.is_empty() => Err(CommandError::NoProgram),
-        Some(program) if program.contains('=') => Err(CommandError::EqualsInProgram),
+        Some(first @ ('-' | '~' | '$')) => Err(CommandError::ProgramStartsWith(first)),
+        Some(_) if program.contains('=') => Err(CommandError::EqualsInProgram),
         Some(_) => Ok(()),
     }
 }
@@ -544,7 +565,7 @@ mod tests {
         assert_exec(r#"run "a\sb\tc\nd\re""#, &["run", "a b\tc\nd\re"]);
         // Not a general escape, so both characters reach the quoting rule.
         assert_exec(r#"run "say \"hi\"""#, &["run", r#"say "hi""#]);
-        assert_exec(r"run a\qb c\", &["run", r"a\qb", r"c\"]);
+        assert_exec(r"run a\qb c\", &["run", "aqb", r"c\"]);
     }
 
     #[test]
@@ -580,6 +601,57 @@ mod tests {
             ("run \0", NulCharacter),
         ] {
             assert_eq!(parse_exec(line), Err(error), "{line:?}");
+        }
+    }
+
+    /// As greetd's shell read it before there was a parser here: the next
+    /// character is an ordinary one, so an escaped space does not split.
+    #[test]
+    fn a_backslash_outside_quotes_escapes_the_next_character() {
+        let line = r#"niri -c /etc/my\ niri.kdl \"a\' b\\c"#;
+        let args = ["niri", "-c", "/etc/my niri.kdl", "\"a'", r"b\c"];
+        assert_eq!(default_list(line).sessions[0].exec, args);
+        assert_exec(r"niri -c /etc/my\ niri.kdl", &args[..3]);
+        // Four in the file are two after the string escapes, and one here.
+        assert_exec(r"run b\\\\c", &["run", r"b\c"]);
+    }
+
+    /// Each of these would fail only after the password: `exec` reads `-x` as
+    /// an option of its own, and `~` and `$` are no longer expanded.
+    #[test]
+    fn a_program_that_the_shell_cannot_start_is_an_error() {
+        for (line, first) in [
+            ("-l niri-session", '-'),
+            ("~/bin/session", '~'),
+            ("$HOME/bin/session", '$'),
+            ("'~/bin/session'", '~'),
+            (r#""$SESSION""#, '$'),
+        ] {
+            let error = Err(CommandError::ProgramStartsWith(first));
+            assert_eq!(parse_command(line), error, "session-command {line}");
+            assert_eq!(parse_exec(line), error, "Exec {line}");
+            assert_eq!(default_list(line), List::default(), "{line}");
+
+            let contents = format!("[Desktop Entry]\nName=X\nExec={line}\n");
+            assert_eq!(
+                parse_desktop(&contents),
+                Err(CommandError::ProgramStartsWith(first))
+            );
+        }
+        // Only the program: an argument may start with any of them.
+        assert_exec("run -l ~ $HOME", &["run", "-l", "~", "$HOME"]);
+    }
+
+    /// The log line is all the help there is, so it says what to do.
+    #[test]
+    fn the_reason_names_a_way_to_fix_the_program() {
+        for error in [
+            CommandError::ProgramStartsWith('-'),
+            CommandError::ProgramStartsWith('~'),
+            CommandError::ProgramStartsWith('$'),
+            CommandError::EqualsInProgram,
+        ] {
+            assert!(error.to_string().contains("sh -c"), "{error}");
         }
     }
 

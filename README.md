@@ -297,11 +297,16 @@ value between single quotes:
 session-command = 'niri --session --config "/etc/greetd/my niri.kdl"'
 ```
 
+Outside quotes, a backslash makes the next character an ordinary one, so
+`my\ file` is one argument.
+
 Modgud expands nothing: `$HOME`, `~`, `*`, `|` and `>` reach the program as
 they are written. For those, ask for a shell:
-`session-command = 'sh -c "exec niri-session > /tmp/niri.log"'`. If Modgud
-cannot read the command (a quote is not closed, say), it writes a warning to
-its log and uses the default.
+`session-command = 'sh -c "exec niri-session > /tmp/niri.log"'`. The program's
+name cannot start with `-`, `~` or `$`, and cannot have an `=`: give its full
+path, set variables with `env NAME=value program`, or use `sh -c`. If Modgud
+cannot use a command (a quote is not closed, say), it writes a warning with
+the reason to its log and uses the default.
 
 The config key `show-sessions` turns the row of session pills on or off.
 Its default is `false`. When on, Modgud reads
@@ -309,7 +314,8 @@ Its default is `false`. When on, Modgud reads
 `Exec` line by the quoting and escaping rules of the
 [Desktop Entry Specification](https://specifications.freedesktop.org/desktop-entry/1.5/exec-variables.html)
 and removes field codes such as `%U`. It skips a file whose `Exec` line it
-cannot read, and writes a warning to its log.
+cannot use, for the reasons above among others, and writes a warning to its
+log.
 
 The config key `show-user-list` turns the row of user tiles on or off. Its
 default is `true`. A "Not listed?" entry is always present. You can
