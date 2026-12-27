@@ -323,6 +323,18 @@ pub enum Choice {
     NotListed,
 }
 
+/// Whose wallpaper belongs behind the screen; see [`Reveal::selected`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selected {
+    /// The listed user with this uid.
+    User(u32),
+    /// No listed user, so the machine's own.
+    Nobody,
+    /// The keyboard is on something that has to do with no user, such as a
+    /// power button. Whoever was selected still is.
+    Unchanged,
+}
+
 /// Names one request to greetd, so that its reply can be told apart from the
 /// reply to any other request.
 ///
@@ -754,6 +766,34 @@ impl Reveal {
     /// `LockRest` vs `LockAwake`) and to decide whether to draw this module's view at all.
     pub fn is_awake(&self) -> bool {
         self.state != State::Idle
+    }
+
+    /// Which user the screen is about right now. `main.rs` asks after every
+    /// message, and shows the wallpaper of that user.
+    ///
+    /// This is a question and not an [`Effect`], because the selection also
+    /// changes in updates that already have an effect: a click on a tile
+    /// selects the user and starts the login.
+    ///
+    /// With `show-user-list = false` it is always nobody. Whoever turns the
+    /// list off does not want the login screen to show who has an account.
+    pub fn selected(&self) -> Selected {
+        if !self.show_user_list {
+            return Selected::Nobody;
+        }
+        let user = if self.username.is_some() {
+            self.chosen_user()
+        } else if self.state == State::Idle {
+            // The one that waking will put the focus on.
+            self.users.users.get(self.preselected_index())
+        } else {
+            match self.focus {
+                FocusTarget::Tile(index) => self.users.users.get(index),
+                FocusTarget::NotListed | FocusTarget::Field => None,
+                FocusTarget::Session(_) | FocusTarget::Power(_) => return Selected::Unchanged,
+            }
+        };
+        user.map_or(Selected::Nobody, |user| Selected::User(user.uid))
     }
 
     /// The state machine. Every transition in the binding diagram lives in
@@ -3717,6 +3757,86 @@ mod tests {
         harness.send(Message::Woke).await;
 
         assert_eq!(harness.reveal.focus, focus::FocusTarget::Tile(0));
+    }
+
+    // ---- Whose wallpaper shows --------------------------------------------
+
+    /// Two users, of whom the second one logged in last.
+    fn two_users(config: &GreeterConfig) -> (Reveal, [Selected; 2]) {
+        let state = SavedState {
+            last_user: Some("morgan".to_string()),
+            ..SavedState::default()
+        };
+        let mut reveal = Reveal::new(config, &state, Instant::now(), 0);
+        reveal.set_users(roster(&["jordan", "morgan"]));
+        (reveal, [1000, 1001].map(Selected::User))
+    }
+
+    #[test]
+    fn at_rest_the_last_user_is_selected_once_the_users_are_known() {
+        let (reveal, [_, morgan]) = two_users(&GreeterConfig::default());
+        assert_eq!(reveal.selected(), morgan);
+
+        let state = SavedState::default();
+        let unknown = Reveal::new(&GreeterConfig::default(), &state, Instant::now(), 0);
+        assert_eq!(unknown.selected(), Selected::Nobody);
+    }
+
+    #[test]
+    fn the_selected_user_follows_the_tiles_and_the_login() {
+        let (mut reveal, [jordan, morgan]) = two_users(&GreeterConfig::default());
+        let now = Instant::now();
+        reveal.update(Message::Woke, now);
+        assert_eq!(reveal.selected(), morgan);
+        reveal.update(Message::TileFocused(0), now);
+        assert_eq!(reveal.selected(), jordan);
+        // A power button belongs to nobody, so the user stays.
+        reveal.update(Message::PowerChosen(PowerAction::Suspend), now);
+        assert_eq!(reveal.selected(), Selected::Unchanged);
+
+        reveal.update(Message::TileChosen(Choice::User(0)), now);
+        assert_eq!(reveal.state, State::Creating);
+        assert_eq!(reveal.selected(), jordan);
+        // Back at rest, it is the one that waking selects.
+        let effect = reveal.update(Message::Dismissed, now);
+        assert_eq!(reveal.selected(), jordan);
+        let Effect::Cancel(request) = effect else {
+            panic!("expected a cancel, got {effect:?}");
+        };
+        reveal.update(Message::Step(request, Step::Success), now);
+        assert_eq!(reveal.state, State::Idle);
+        assert_eq!(reveal.selected(), morgan);
+    }
+
+    #[test]
+    fn a_typed_name_selects_a_user_only_when_the_login_starts() {
+        for (name, listed) in [("jordan", true), ("nobody", false)] {
+            let (mut reveal, [jordan, _]) = two_users(&GreeterConfig::default());
+            let now = Instant::now();
+            reveal.update(Message::Woke, now);
+            reveal.update(Message::TileChosen(Choice::NotListed), now);
+            reveal.update(Message::UsernameChanged(name.to_string()), now);
+            assert_eq!(reveal.selected(), Selected::Nobody, "{name}");
+            reveal.update(Message::Submitted, now);
+            let expected = if listed { jordan } else { Selected::Nobody };
+            assert_eq!(reveal.selected(), expected, "{name}");
+        }
+    }
+
+    /// The picture must not tell who has an account when the list does not.
+    #[test]
+    fn with_the_user_list_off_nobody_is_ever_selected() {
+        let (mut reveal, _) = two_users(&GreeterConfig {
+            show_user_list: false,
+            ..GreeterConfig::default()
+        });
+        let now = Instant::now();
+        assert_eq!(reveal.selected(), Selected::Nobody);
+        reveal.update(Message::Woke, now);
+        reveal.update(Message::UsernameChanged("jordan".to_string()), now);
+        reveal.update(Message::Submitted, now);
+        assert_eq!(reveal.state, State::Creating);
+        assert_eq!(reveal.selected(), Selected::Nobody);
     }
 
     #[tokio::test]

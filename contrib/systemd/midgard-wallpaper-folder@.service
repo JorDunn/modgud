@@ -1,0 +1,36 @@
+# Creates /var/lib/midgard-wallpapers/<uid>, where a user puts the wallpaper
+# that Modgud shows on the login screen (docs/ARCHITECTURE.md, "Login
+# wallpapers"). The instance name is the user id. The drop-in
+# user@.service.d/midgard-wallpaper.conf starts this unit at every login.
+#
+# The work is one line for systemd-tmpfiles, read from standard input, so there
+# is no script and no helper program. The line creates the folder, or puts its
+# owner, group and mode back if the user has changed them. It touches nothing
+# inside the folder. Everything above the folder belongs to root, so a user can
+# plant nothing on the way to it.
+#
+# Mode 2750: the user writes, the group `greeter` reads, nobody else gets in.
+# The 2 (setgid) gives every new file in the folder the group `greeter`.
+#
+# Never installed on the host by an agent working in this repository
+# (CLAUDE.md's sudo rule). By hand:
+#
+#   sudo install -Dm644 contrib/systemd/midgard-wallpaper-folder@.service \
+#     /etc/systemd/system/midgard-wallpaper-folder@.service
+[Unit]
+Description=Login Wallpaper Folder for UID %i
+Documentation=https://github.com/JorDunn/modgud/blob/main/docs/ARCHITECTURE.md
+
+[Service]
+Type=oneshot
+# Only for the accounts that can have a tile on the login screen: not for root,
+# and not for the greeter itself. These end the unit quietly, not as a failure.
+ExecCondition=/usr/bin/test %i -ge 1000
+ExecCondition=/usr/bin/test %i -le 60000
+StandardInputText=d /var/lib/midgard-wallpapers/%i 2750 %i greeter -
+ExecStart=/usr/bin/systemd-tmpfiles --create -
+# No login waits for this, but nothing here should ever take long.
+TimeoutStartSec=10s
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_FSETID CAP_DAC_OVERRIDE
+PrivateNetwork=yes

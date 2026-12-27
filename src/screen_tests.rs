@@ -29,7 +29,8 @@ use crate::modules::reveal::{Choice, Effect, Message, Reveal};
 use crate::modules::session::Session;
 use crate::modules::users::{Roster, User};
 use crate::system_theme::tests::Machine;
-use crate::{state_file, Greeter, GreeterConfig};
+use crate::user_wallpaper::tests::{encoded, Shared};
+use crate::{state_file, user_wallpaper, Greeter, GreeterConfig};
 
 /// The made-up screen. Big enough for every part of the layout.
 const SCREEN: Size<u32> = Size::new(900, 700);
@@ -381,6 +382,69 @@ fn only_what_has_the_keyboard_focus_has_a_ring() {
             theme.id
         );
     }
+}
+
+/// The color in the middle of the left edge, where nothing but the background
+/// and the scrim over it is drawn.
+fn background(renderer: &mut iced::Renderer, greeter: &Greeter) -> [u8; 3] {
+    let pixels = draw(renderer, greeter, false);
+    let start = (SCREEN.height / 2 * SCREEN.width) as usize * 4;
+    [pixels[start], pixels[start + 1], pixels[start + 2]]
+}
+
+/// From the file to the screen: two folders, and a selection that moves. Only
+/// the first user has a picture that can be used.
+#[tokio::test]
+async fn the_background_follows_the_selected_user() {
+    let shared = Shared::new();
+    shared.write(encoded(8, 8, image::ImageFormat::Png));
+    let mut renderer = renderer("tiny-skia");
+    let (mut greeter, _) = Greeter::boot();
+    greeter.theme = Theme::index(Mode::Light);
+    greeter.config.user_wallpaper_dir = shared.dir.clone();
+    let mut users = roster();
+    users.users[0].uid = shared.uid;
+    users.users[1].uid = shared.uid + 1;
+    let plain = background(&mut renderer, &greeter);
+
+    // The first of the two is preselected, so the picture shows at rest.
+    let _ = greeter.update(crate::Message::UsersLoaded(users));
+    let red = after_the_load(&mut greeter, shared.uid, &shared).await;
+    assert!(background(&mut renderer, &greeter) == plain, "too early");
+    let half = greeter.theme.motion.wake.duration / 2;
+    let later = |ms: u32| Instant::now() + Duration::from_millis(ms.into());
+    greeter
+        .backdrop
+        .uploaded(red, &greeter.theme, Instant::now());
+    greeter.backdrop.advance(&greeter.theme, later(half));
+    let halfway = background(&mut renderer, &greeter);
+    greeter.backdrop.advance(&greeter.theme, later(half * 3));
+    let ada = background(&mut renderer, &greeter);
+    assert!(ada[0] > ada[1] + 50, "{ada:?} is not red");
+    assert!(plain[1] > halfway[1] && halfway[1] > ada[1], "{halfway:?}");
+
+    // The second one has no file.
+    let _ = greeter.update(crate::Message::Reveal(Message::Woke));
+    let _ = greeter.update(crate::Message::Reveal(Message::TileFocused(1)));
+    let uid = shared.uid + 1;
+    let loaded = user_wallpaper::load(&shared.dir, uid);
+    let _ = greeter.update(crate::Message::UserWallpaperLoaded(uid, loaded));
+    greeter.backdrop.advance(&greeter.theme, later(half * 3));
+    let bob = background(&mut renderer, &greeter);
+    let _ = greeter.update(crate::Message::Reveal(Message::TileFocused(0)));
+    assert!(bob[0].abs_diff(bob[1]) < 20, "{bob:?} is still red");
+}
+
+/// Hands the greeter the picture it asked for, and returns the picture's id.
+async fn after_the_load(
+    greeter: &mut Greeter,
+    uid: u32,
+    shared: &Shared,
+) -> iced::advanced::image::Id {
+    let loaded = user_wallpaper::load_task(shared.dir.clone(), uid).await;
+    let id = loaded.as_ref().unwrap().id();
+    let _ = greeter.update(crate::Message::UserWallpaperLoaded(uid, loaded));
+    id
 }
 
 /// With no user tiles, every place the keyboard can go shows a ring. The field

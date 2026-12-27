@@ -72,6 +72,14 @@ package() {
   install -Dm644 contrib/tmpfiles.d/midgard-greeter.conf \
     "$pkgdir/usr/lib/tmpfiles.d/midgard-greeter.conf"
 
+  # The folder for each user's login wallpaper: a unit that creates it, and the
+  # drop-in that starts that unit at login. pacman's own hooks reload systemd
+  # and create the parent folder (it is in the tmpfiles config above).
+  install -Dm644 "contrib/systemd/midgard-wallpaper-folder@.service" \
+    "$pkgdir/usr/lib/systemd/system/midgard-wallpaper-folder@.service"
+  install -Dm644 "contrib/systemd/user@.service.d/midgard-wallpaper.conf" \
+    "$pkgdir/usr/lib/systemd/system/user@.service.d/midgard-wallpaper.conf"
+
   # Authorizes the `greeter` user's power actions without an interactive
   # polkit prompt (src/modules/power.rs's `interactive = false` calls).
   install -Dm644 contrib/polkit/50-midgard-greeter.rules \
