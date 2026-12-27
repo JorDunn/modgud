@@ -51,7 +51,8 @@
 //! the image layer above it draws nothing, the color shows through
 //! with no `if`/`else` needed here), the wallpaper ([`Backdrop::view`]), the §7
 //! lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake` once the
-//! reveal machine is awake), the centred clock/date column (`modules::clock`)
+//! reveal machine is awake), the band at the top edge that keeps the power icons
+//! visible (`widget::top_scrim`), the centred clock/date column (`modules::clock`)
 //! plus the reveal surface and the backend-error message when present, and the
 //! top-right cluster: the battery (`modules::battery`) and the power buttons
 //! (`Reveal::power_view`), with the power error (`Reveal::power_error_view`)
@@ -132,7 +133,7 @@ use iced::{padding, window, Center, Element, Fill, Task};
 use midgard::style::container::{scrim, ScrimKind};
 use midgard::theme::{TypeRole, BEHAVIOUR};
 use midgard::widget::text::error as error_text;
-use midgard::{style, to_iced_theme, Chrome, Theme};
+use midgard::{style, to_iced_theme, widget, Chrome, Theme};
 
 use backdrop::{Backdrop, Errand};
 use backend::{Backend, Step, StepFuture};
@@ -637,6 +638,7 @@ impl Greeter {
 
     /// Back to front: the theme's plain background (the wallpaper's fallback
     /// and the base layer regardless), the wallpaper image when loaded, the §7 at-rest scrim,
+    /// the top band,
     /// the centred clock/date column (plus a connect-failure message, if
     /// any), and the top-right battery cluster. See this file's module doc
     /// comment for the full layering rationale.
@@ -697,6 +699,10 @@ impl Greeter {
                 .height(Fill)
                 .style(scrim(&self.theme, Chrome::Shell, scrim_kind)),
         );
+        // The lock scrims are set for the clock. The power icons at the top
+        // edge need more behind them, so a band lies over the scrim there, at
+        // rest and awake. It is under everything else and takes no input.
+        layers = layers.push(widget::top_scrim(&self.theme, Chrome::Shell));
         layers = layers.push(centred);
 
         // The top-right battery + power cluster. `Reveal::power_view` draws
