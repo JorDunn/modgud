@@ -149,10 +149,14 @@ mod backdrop;
 mod backend;
 mod config;
 mod greetd;
+#[cfg(test)]
+mod hostile_images;
+mod image_sieve;
 mod modules;
 mod state_file;
 mod system_theme;
 mod user_wallpaper;
+mod vp8l;
 mod wallpaper;
 
 /// Draws every screen without a display, to test what a theme can do to it.

@@ -25,8 +25,9 @@
 //! # Decoding
 //!
 //! The first bytes choose the format, never a name. Only three decoders can be
-//! reached. Sizes are checked from the header before any pixel is decoded, and
-//! the result is scaled to what a screen can show.
+//! reached. Before one starts, `image_sieve.rs` checks the sizes, works out how
+//! much memory the file will need, and leaves out everything but the picture.
+//! The result is scaled to what a screen can show.
 //!
 //! # Nothing is kept on disk
 //!
@@ -45,6 +46,7 @@ use iced::widget::image::Handle;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
 
+use crate::image_sieve::{sift, too_much_memory};
 use crate::wallpaper::{on_a_thread, MAX_DIMENSION};
 
 /// The file's fixed name in the user's folder. It has no extension, because
@@ -55,13 +57,21 @@ pub const FILE_NAME: &str = "wallpaper";
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The largest width and the largest height of an image, in pixels.
-const MAX_SIDE: u32 = 7680;
+pub const MAX_SIDE: u32 = 7680;
 
-/// The most memory that the `image` crate may use for the pixels it decodes.
-/// The largest image at 8 bits for each of four channels takes 225 MiB. The
-/// JPEG and WebP decoders have some working memory on top that this does not
-/// count, but [`MAX_SIDE`] limits that.
-const MAX_DECODER_BYTES: u64 = 256 * 1024 * 1024;
+/// The most memory that the decoded pixels may take. The largest image at 8
+/// bits for each of four channels takes 225 MiB. The `image` crate checks this,
+/// and counts nothing else.
+const MAX_PIXEL_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The most memory that one load may take while it decodes, everything
+/// included. `image_sieve.rs` works out what a file needs before a decoder sees
+/// it, and a file that needs more is refused.
+///
+/// It is as low as the limits for the file and for the sides allow. The most
+/// expensive picture that people really have at 7680 x 7680 is a progressive
+/// JPEG with full color, which needs 546 MiB with a file of 16 MiB.
+pub const MAX_MEMORY: u64 = 560 * 1024 * 1024;
 
 /// How long one load may take. A thread cannot be stopped, so nothing ends
 /// then: the load is only reported as overdue.
@@ -81,7 +91,7 @@ pub type Loaded = Result<Handle, String>;
 pub fn load(dir: &Path, uid: u32) -> Loaded {
     let file = open(dir, uid)?;
     let bytes = read(file)?;
-    decode(&bytes)
+    decode(bytes)
 }
 
 /// What a load on its own thread reports.
@@ -186,81 +196,32 @@ fn read(file: impl Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn decode(bytes: &[u8]) -> Loaded {
-    let format = match image::guess_format(bytes) {
+/// Takes the file by value, so that it is gone before the decoder starts.
+pub fn decode(file: Vec<u8>) -> Loaded {
+    let format = match image::guess_format(&file) {
         Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)) => format,
         _ => return Err("it is not a JPEG, PNG or WebP image".to_string()),
     };
-    match format {
-        ImageFormat::WebP => check_webp_frames(bytes)?,
-        ImageFormat::Jpeg => check_jpeg_end(bytes)?,
-        // The PNG decoder refuses a file that is cut off.
-        _ => {}
+    let sifted = sift(format, &file, MAX_SIDE, MAX_MEMORY)?;
+    drop(file);
+    if sifted.memory > MAX_MEMORY {
+        return Err(too_much_memory());
     }
 
     // `Limits` is `#[non_exhaustive]`, so it cannot be written as a literal.
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_DECODER_BYTES);
-    let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    limits.max_alloc = Some(MAX_PIXEL_BYTES);
+    let bytes = std::io::Cursor::new(sifted.bytes.as_slice());
+    let mut reader = ImageReader::with_format(bytes, format);
     reader.limits(limits);
     // Reads the header, checks the limits, and only then decodes.
     let image = reader.decode().map_err(reason)?;
 
     let pixels = shrink(image).into_rgba8();
     let (width, height) = pixels.dimensions();
-    if width == 0 || height == 0 {
-        return Err("it is empty".to_string());
-    }
     Ok(Handle::from_rgba(width, height, pixels.into_raw()))
-}
-
-/// Refuses a JPEG file that is cut off. The decoder accepts one and paints the
-/// missing part gray.
-///
-/// A whole file ends with the end marker. Looking for the marker elsewhere
-/// proves nothing, because a preview inside the file has one of its own. Some
-/// programs pad the file with zeros.
-fn check_jpeg_end(bytes: &[u8]) -> Result<(), String> {
-    let end = bytes.iter().rposition(|byte| *byte != 0);
-    let whole = end.and_then(|end| bytes.get(..=end));
-    if !whole.is_some_and(|whole| whole.ends_with(&[0xff, 0xd9])) {
-        return Err("it has no end marker, so it may be cut off".to_string());
-    }
-    Ok(())
-}
-
-/// Refuses a WebP file whose frame is larger than allowed, or that is animated.
-///
-/// An extended WebP file gives its size twice: once for the whole image, which
-/// is what `image` checks, and once in a lossy frame. The decoder makes room
-/// for the frame, up to 16383 pixels on each side, before it compares the two.
-/// The frames of an animation are a second way to the same place.
-fn check_webp_frames(bytes: &[u8]) -> Result<(), String> {
-    // After the 12 bytes of the file header come the chunks: four letters, the
-    // length, and that many bytes, padded to an even number.
-    let mut rest = bytes.get(12..).unwrap_or_default();
-    while let Some((header, after)) = rest.split_first_chunk::<8>() {
-        let [a, b, c, d, length @ ..] = *header;
-        let name = [a, b, c, d];
-        if name == *b"ANIM" || name == *b"ANMF" {
-            return Err("it is an animation".to_string());
-        }
-        if name == *b"VP8 " {
-            // Three bytes of flags, three of signature, the width, the height.
-            // The top two bits of each size are for something else.
-            if let Some(&[_, _, _, _, _, _, w0, w1, h0, h1]) = after.first_chunk::<10>() {
-                let side = |low, high| u32::from(u16::from_le_bytes([low, high]) & 0x3fff);
-                if side(w0, w1) > MAX_SIDE || side(h0, h1) > MAX_SIDE {
-                    return Err(format!("a side is over {MAX_SIDE} pixels"));
-                }
-            }
-        }
-        let length = u32::from_le_bytes(length) as usize;
-        rest = after.get(length + length % 2..).unwrap_or_default();
-    }
-    Ok(())
 }
 
 /// Scales `image` down to what the largest screens show.
@@ -295,6 +256,7 @@ pub mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::hostile_images::{self, chunk, crc32, webp};
     use iced::futures::StreamExt;
     use image::{Rgb, RgbImage};
     use std::io::Cursor;
@@ -359,19 +321,6 @@ pub mod tests {
             Handle::Rgba { width, height, .. } => (width, height),
             _ => panic!("the pixels should be decoded already"),
         }
-    }
-
-    /// One WebP chunk.
-    fn chunk(name: &[u8; 4], content: &[u8]) -> Vec<u8> {
-        let length = u32::try_from(content.len()).unwrap().to_le_bytes();
-        let mut bytes = [name.as_slice(), &length, content].concat();
-        bytes.resize(bytes.len().next_multiple_of(2), 0);
-        bytes
-    }
-
-    fn webp(chunks: &[Vec<u8>]) -> Vec<u8> {
-        let content = [b"WEBP".to_vec(), chunks.concat()].concat();
-        chunk(b"RIFF", &content)
     }
 
     // ---- Good files ------------------------------------------------------
@@ -536,15 +485,6 @@ pub mod tests {
         shared.assert_refused("limit");
     }
 
-    /// The checksum of a PNG chunk.
-    fn crc32(bytes: &[u8]) -> u32 {
-        !bytes.iter().fold(!0, |crc: u32, byte| {
-            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-                (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
-            })
-        })
-    }
-
     /// The image says 16 x 16, and the frame inside it 16383 x 16383. The
     /// decoder would make room for the frame first.
     #[test]
@@ -569,6 +509,39 @@ pub mod tests {
             chunk(b"ANIM", &[0; 6]),
         ]));
         shared.assert_refused("animation");
+    }
+
+    // ---- What the decoder needs besides the pixels -------------------------
+
+    /// One pixel, and 65,536 groups of prefix codes. The decoder would build
+    /// 1.3 GB of tables for them.
+    #[test]
+    fn a_tiny_webp_with_a_great_many_codes_is_refused() {
+        let few = hostile_images::webp_with_groups(3);
+        assert!(decode(few).is_ok(), "the test file itself is broken");
+        let shared = Shared::new();
+        shared.write(hostile_images::webp_with_groups(65_536));
+        shared.assert_refused("memory");
+    }
+
+    /// The coefficients of all four components are held at once, on top of the
+    /// pixels.
+    #[test]
+    fn a_huge_progressive_jpeg_with_four_components_is_refused() {
+        let small = hostile_images::progressive_jpeg(64, 64, 4, 1);
+        assert_eq!(size(decode(small)), (64, 64));
+        let shared = Shared::new();
+        shared.write(hostile_images::progressive_jpeg(7680, 7680, 4, 1));
+        shared.assert_refused("memory");
+    }
+
+    #[test]
+    fn a_jpeg_with_far_too_many_scans_is_refused() {
+        let real = hostile_images::progressive_jpeg(64, 64, 3, 20);
+        assert_eq!(size(decode(real)), (64, 64));
+        let shared = Shared::new();
+        shared.write(hostile_images::progressive_jpeg(64, 64, 3, 90));
+        shared.assert_refused("scans");
     }
 
     // ---- Content ---------------------------------------------------------
@@ -602,7 +575,7 @@ pub mod tests {
         for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
             let whole = encoded(40, 40, format);
             for length in 0..whole.len() {
-                let _ = decode(&whole[..length]);
+                let _ = decode(whole[..length].to_vec());
             }
         }
     }
@@ -622,9 +595,9 @@ pub mod tests {
             noise
                 .write_to(&mut Cursor::new(&mut whole), format)
                 .unwrap();
-            assert!(decode(&whole).is_ok(), "{format:?}");
+            assert!(decode(whole.clone()).is_ok(), "{format:?}");
             for tenths in 1..10 {
-                let cut = &whole[..whole.len() * tenths / 10];
+                let cut = whole[..whole.len() * tenths / 10].to_vec();
                 assert!(decode(cut).is_err(), "{format:?}, {tenths}/10");
             }
         }
