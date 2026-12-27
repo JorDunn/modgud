@@ -25,10 +25,11 @@
 //!   `theme.toml` asks for. That includes a text size that is not a number
 //!   above 0 and at most 200 px, which the library refuses because the text
 //!   engine would panic or hang on it.
-//! - The library does not check the corners and lines in `[geometry]`. A
-//!   radius of `-inf` makes iced's software renderer panic, and a line that is
-//!   too thick hides the password field. [`undrawable`] refuses those, with the
-//!   same result: Index, in the same mode.
+//! - The library refuses the numbers in `[geometry]` that would crash an app:
+//!   a radius that is not finite or is below 0, and a line outside -1000 to
+//!   1000. A line far inside that range can still hide the password field.
+//!   [`undrawable`] refuses that, with the same result: Index, in the same
+//!   mode.
 //!
 //! No `theme.toml` at all is normal and logs nothing: the look is then the
 //! library's own default, Index in light mode.
@@ -104,9 +105,10 @@ const MAX_RING_OFFSET: f32 = 64.0;
 ///
 /// Only the numbers that the login screen uses are here. When a screen starts
 /// to use another one, add it. A `NaN` is in no range, so it is always refused.
-/// The odd values that do draw well are allowed: an endless radius is a full
+/// The odd values that do draw well are allowed: a huge radius is a full
 /// round, a border below 0 is no border, and a ring offset below 0 puts the
-/// ring inside, as Classic does.
+/// ring inside, as Classic does. The library refuses some of what these ranges
+/// also refuse; they stay, so that the greeter does not depend on that.
 fn undrawable(theme: &Theme) -> Option<String> {
     let (radius, stroke) = (&theme.geometry.radius, &theme.geometry.stroke);
     let corner = 0.0..=f32::INFINITY;
@@ -392,12 +394,14 @@ pub mod tests {
     fn a_corner_or_line_that_cannot_be_drawn_gives_index_and_one_line() {
         let machine = Machine::new("geometry");
         let below_zero = ["nan", "-inf", "-3.4e38", "-0.5"].as_slice();
+        // The library refuses an endless radius.
+        let no_radius = ["nan", "inf", "-inf", "-3.4e38", "-0.5"].as_slice();
         let too_thick = ["nan", "inf", "3.4e38", "24.5"].as_slice();
         for (key, values) in [
-            ("radius.avatar", below_zero),
-            ("radius.control", below_zero),
-            ("radius.row", below_zero),
-            ("radius.tile", below_zero),
+            ("radius.avatar", no_radius),
+            ("radius.control", no_radius),
+            ("radius.row", no_radius),
+            ("radius.tile", no_radius),
             ("stroke.hairline", too_thick),
             ("stroke.control_border", too_thick),
             ("stroke.ring", too_thick),
@@ -418,12 +422,12 @@ pub mod tests {
     fn an_odd_corner_or_line_that_can_be_drawn_is_kept() {
         let machine = Machine::new("odd-geometry");
         for line in [
-            "radius = { avatar = 0, control = 999, row = 1e30, tile = inf }",
+            "radius = { avatar = 0, control = 999, row = 1e30, tile = 999 }",
             "stroke = { hairline = -1, control_border = 0, ring = 0, ring_offset = -2 }",
             "stroke = { hairline = 24, control_border = 24, ring = 24, ring_offset = 64 }",
             // Nothing on the login screen draws these.
-            "radius = { popover = -inf, window = nan }",
-            "stroke = { window_border = inf, rule_strong = -1 }",
+            "radius = { popover = 1e30, window = 0 }",
+            "stroke = { window_border = 1000, rule_strong = -1 }",
         ] {
             machine.select_index_with(&format!("[geometry]\n{line}\n"));
             let (theme, problem) = machine.load();

@@ -1913,8 +1913,8 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libmidgard"
-version = "2.4.1"
-source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
+version = "2.6.0"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
 dependencies = [
  "iced",
  "midgard-theme",
@@ -2108,8 +2108,8 @@ dependencies = [
 
 [[package]]
 name = "midgard-config"
-version = "2.4.1"
-source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
+version = "2.6.0"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
 dependencies = [
  "midgard-theme",
  "serde",
@@ -2119,8 +2119,8 @@ dependencies = [
 
 [[package]]
 name = "midgard-theme"
-version = "2.4.1"
-source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.4.1#f0977a2f650cd84ddb0ac6b33293ecc940b753cc"
+version = "2.6.0"
+source = "git+https://github.com/JorDunn/libmidgard?tag=libmidgard-v2.6.0#159fa8019f1fbb9523c76ddb3649b962dc1f5941"
 dependencies = [
  "serde",
  "thiserror 2.0.20",

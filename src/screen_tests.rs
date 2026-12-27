@@ -16,7 +16,7 @@ use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::{operation, Id, Operation, Tree};
 use iced::advanced::{clipboard, layout, Layout, Renderer as _, Shell};
 use iced::widget::text::LineHeight;
-use iced::{mouse, window, Color, Event, Font, Pixels, Rectangle, Size};
+use iced::{mouse, touch, window, Color, Event, Font, Pixels, Point, Rectangle, Size};
 use midgard::avatar::Avatar;
 use midgard::theme::{Color as ThemeColor, Mode, TypeRole};
 use midgard::Theme;
@@ -24,7 +24,7 @@ use midgard::Theme;
 use crate::backend::{Password, Step};
 use crate::modules::battery::Battery;
 use crate::modules::focus::Move;
-use crate::modules::power::PowerAction;
+use crate::modules::power::{self, PowerAction};
 use crate::modules::reveal::{Choice, Effect, Message, Reveal};
 use crate::modules::session::Session;
 use crate::modules::users::{Roster, User};
@@ -209,7 +209,17 @@ impl Operation for Field {
 /// Draws `greeter` and returns the pixels. A text field looks different when
 /// it is focused and when the pointer is on it, so `focused` picks one.
 fn draw(renderer: &mut iced::Renderer, greeter: &Greeter, focused: bool) -> Vec<u8> {
-    let room = Size::new(SCREEN.width as f32, SCREEN.height as f32);
+    draw_on(renderer, greeter, focused, SCREEN)
+}
+
+/// [`draw`] on a screen of another size.
+fn draw_on(
+    renderer: &mut iced::Renderer,
+    greeter: &Greeter,
+    focused: bool,
+    screen: Size<u32>,
+) -> Vec<u8> {
+    let room = Size::new(screen.width as f32, screen.height as f32);
     let bounds = Rectangle::with_size(room);
 
     let mut view = greeter.view();
@@ -252,7 +262,7 @@ fn draw(renderer: &mut iced::Renderer, greeter: &Greeter, focused: bool) -> Vec<
     };
     let theme = greeter.theme();
     widget.draw(&tree, renderer, &theme, &style, layout, cursor, &bounds);
-    renderer.screenshot(SCREEN, 1.0, Color::BLACK)
+    renderer.screenshot(screen, 1.0, Color::BLACK)
 }
 
 /// Whether drawing `greeter` with one color of the theme changed gives another
@@ -519,8 +529,8 @@ fn no_corner_or_line_in_a_theme_file_makes_a_screen_panic() {
     for (extra, id) in [
         (theme_with("-inf", "1", "2", "2"), "index"),
         (theme_with("-3.4e38", "1", "2", "2"), "index"),
-        (theme_with("0", "-inf", "0", "-inf"), "mine"),
-        (theme_with("inf", "24", "24", "64"), "mine"),
+        (theme_with("0", "-1000", "0", "-1000"), "mine"),
+        (theme_with("1e30", "24", "24", "64"), "mine"),
     ] {
         machine.select_index_with(&extra);
         let (theme, _) = machine.load();
@@ -772,5 +782,284 @@ fn boxes_of_height(layout: Layout<'_>, height: f32, found: &mut Vec<Rectangle>) 
     }
     for child in layout.children() {
         boxes_of_height(child, height, found);
+    }
+}
+
+// ---- The power icons over a wallpaper --------------------------------
+
+/// The least contrast that lets an icon be seen (WCAG 2.1, non-text).
+const ICON_CONTRAST: f64 = 3.0;
+
+fn every_look() -> [Theme; 4] {
+    [
+        Theme::index(Mode::Light),
+        Theme::index(Mode::Dark),
+        Theme::classic(Mode::Light),
+        Theme::classic(Mode::Dark),
+    ]
+}
+
+/// A wallpaper of the given gray levels, one for each pixel. It is a tenth of
+/// the screen in each direction, so `mixed` gives squares of ten pixels, and
+/// every power icon has both white and black behind it.
+fn wallpaper(gray: fn(u32, u32) -> u8) -> iced::widget::image::Handle {
+    let (width, height) = (SCREEN.width / 10, SCREEN.height / 10);
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let level = gray(x, y);
+            [level, level, level, 255]
+        })
+        .collect::<Vec<_>>();
+    iced::widget::image::Handle::from_rgba(width, height, pixels)
+}
+
+type Wallpaper = (&'static str, Option<fn(u32, u32) -> u8>);
+
+const WALLPAPERS: [Wallpaper; 4] = [
+    ("no wallpaper", None),
+    ("white", Some(|_, _| 255)),
+    ("black", Some(|_, _| 0)),
+    ("mixed", Some(|x, y| if (x + y) % 2 == 0 { 255 } else { 0 })),
+];
+
+fn pixel(pixels: &[u8], x: u32, y: u32) -> ThemeColor {
+    let at = (y * SCREEN.width + x) as usize * 4;
+    ThemeColor::rgb(pixels[at], pixels[at + 1], pixels[at + 2])
+}
+
+fn contrast(a: ThemeColor, b: ThemeColor) -> f64 {
+    let (a, b) = (a.relative_luminance(), b.relative_luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Where the three power icons are on the screen that [`draw`] draws.
+fn icon_boxes(renderer: &iced::Renderer, greeter: &Greeter) -> Vec<Rectangle> {
+    let room = Size::new(SCREEN.width as f32, SCREEN.height as f32);
+    let mut view = greeter.view();
+    let mut tree = Tree::new(&view);
+    let limits = layout::Limits::new(Size::ZERO, room);
+    let node = view.as_widget_mut().layout(&mut tree, renderer, &limits);
+    let mut icons = Vec::new();
+    squares(
+        Layout::new(&node),
+        greeter.theme.sizes.icon_bare,
+        &mut icons,
+    );
+    assert_eq!(icons.len(), 3);
+    icons
+}
+
+/// Draws `greeter` and measures each power icon: its color against what is
+/// behind it, taken at the corners of its box, where no glyph reaches. A color
+/// that lets the background through is blended with it first. Returns the
+/// lowest of those contrasts. `tints` has the color of each icon.
+fn icon_contrast(renderer: &mut iced::Renderer, greeter: &Greeter, tints: [ThemeColor; 3]) -> f64 {
+    let pixels = draw(renderer, greeter, false);
+    let mut lowest = f64::MAX;
+    for (icon, tint) in icon_boxes(renderer, greeter).into_iter().zip(tints) {
+        // One pixel inside the box, whose edges may lie between two pixels.
+        let (left, top) = (icon.x.ceil() as u32, icon.y.ceil() as u32);
+        let right = (icon.x + icon.width).floor() as u32 - 1;
+        let bottom = (icon.y + icon.height).floor() as u32 - 1;
+        for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+            let behind = pixel(&pixels, x, y);
+            lowest = lowest.min(contrast(tint.over(behind), behind));
+        }
+    }
+    lowest
+}
+
+/// The screens to measure, with the color of each power icon on them.
+fn power_screens(theme: &Theme) -> [(&'static str, Greeter, [ThemeColor; 3]); 3] {
+    let plain = theme.shell.text.tertiary;
+    let live = theme.shell.interaction.accent_text;
+    let screen = |steps: &[Message]| {
+        let (mut greeter, _) = Greeter::boot();
+        greeter.theme = theme.clone();
+        greeter.reveal.set_users(roster());
+        for message in steps {
+            greeter.reveal.update(message.clone(), Instant::now());
+        }
+        greeter
+    };
+    let armed = Message::PowerChosen(PowerAction::Reboot);
+    let tints = power::ALL.map(|action| {
+        if action == PowerAction::Reboot {
+            live
+        } else {
+            plain
+        }
+    });
+    [
+        ("rest", screen(&[]), [plain; 3]),
+        ("awake", screen(&[Message::Woke]), [plain; 3]),
+        ("rest, a button armed", screen(&[armed]), tints),
+    ]
+}
+
+#[test]
+fn the_power_icons_are_clear_over_any_wallpaper() {
+    let mut renderer = renderer("tiny-skia");
+    for theme in every_look() {
+        for (name, gray) in WALLPAPERS {
+            for (screen, mut greeter, tints) in power_screens(&theme) {
+                greeter.backdrop.machine_loaded(gray.map(wallpaper));
+                let lowest = icon_contrast(&mut renderer, &greeter, tints);
+                assert!(
+                    lowest >= ICON_CONTRAST,
+                    "{} {:?}, {name}, {screen}: {lowest:.2}:1",
+                    theme.id,
+                    theme.mode
+                );
+            }
+        }
+    }
+}
+
+/// The band must not lie over the icons. The icons get a color that nothing
+/// else on the screen has, and it must be on the screen as it is.
+#[test]
+fn the_power_icons_are_over_the_band() {
+    let marker = ThemeColor::rgb(255, 0, 255);
+    let mut renderer = renderer("tiny-skia");
+    for mut theme in every_look() {
+        theme.shell.text.tertiary = marker;
+        for (screen, mut greeter, _) in power_screens(&theme).into_iter().take(2) {
+            greeter.backdrop.machine_loaded(Some(wallpaper(|_, _| 255)));
+            let pixels = draw(&mut renderer, &greeter, false);
+            for icon in icon_boxes(&renderer, &greeter) {
+                let found = (icon.y as u32..(icon.y + icon.height) as u32).any(|y| {
+                    (icon.x as u32..(icon.x + icon.width) as u32)
+                        .any(|x| pixel(&pixels, x, y) == marker)
+                });
+                assert!(found, "{} {:?}, {screen}: {icon:?}", theme.id, theme.mode);
+            }
+        }
+    }
+}
+
+/// Halfway from a white picture of the machine's to the selected user's own.
+#[tokio::test]
+async fn the_power_icons_are_clear_during_a_fade() {
+    let shared = Shared::new();
+    shared.write(encoded(8, 8, image::ImageFormat::Png));
+    let mut renderer = renderer("tiny-skia");
+    for theme in every_look() {
+        let (mut greeter, _) = Greeter::boot();
+        greeter.theme = theme.clone();
+        greeter.config.user_wallpaper_dir = shared.dir.clone();
+        greeter.backdrop.machine_loaded(Some(wallpaper(|_, _| 255)));
+        let mut users = roster();
+        users.users[0].uid = shared.uid;
+        let _ = greeter.update(crate::Message::UsersLoaded(users));
+        let picture = after_the_load(&mut greeter, shared.uid, &shared);
+        let now = Instant::now();
+        greeter.backdrop.uploaded(picture, &greeter.theme, now);
+        let half = greeter.theme.motion.wake.duration / 2;
+        greeter
+            .backdrop
+            .advance(&greeter.theme, now + Duration::from_millis(half.into()));
+        assert!(greeter.backdrop.is_fading());
+
+        let tints = [theme.shell.text.tertiary; 3];
+        let lowest = icon_contrast(&mut renderer, &greeter, tints);
+        assert!(
+            lowest >= ICON_CONTRAST,
+            "{} {:?}: {lowest:.2}:1",
+            theme.id,
+            theme.mode
+        );
+    }
+}
+
+/// The band reaches the clock on a low screen. The clock is drawn over it.
+#[test]
+fn the_clock_is_over_the_band_on_a_low_screen() {
+    let low = Size::new(900, 320);
+    let mut renderer = renderer("tiny-skia");
+    for theme in every_look() {
+        let (mut greeter, _) = Greeter::boot();
+        greeter.theme = theme.clone();
+        greeter.backdrop.machine_loaded(Some(wallpaper(|_, _| 255)));
+        let pixels = draw_on(&mut renderer, &greeter, false, low);
+        let text = theme.shell.text.primary;
+        // The middle of the screen, away from the power buttons.
+        let found = (0..low.height).any(|y| {
+            (200..600).any(|x| {
+                let at = pixel(&pixels, x, y);
+                at == ThemeColor::rgb(text.r, text.g, text.b)
+            })
+        });
+        assert!(found, "{} {:?}: the clock is dimmed", theme.id, theme.mode);
+    }
+}
+
+/// What a click or a tap at `point` sends, and whether a widget took it.
+fn press(greeter: &Greeter, point: Point, touch_screen: bool) -> (Vec<crate::Message>, bool) {
+    let renderer = renderer("tiny-skia");
+    let room = Size::new(SCREEN.width as f32, SCREEN.height as f32);
+    let bounds = Rectangle::with_size(room);
+    let mut view = greeter.view();
+    let mut tree = Tree::new(&view);
+    let limits = layout::Limits::new(Size::ZERO, room);
+    let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+    let events = if touch_screen {
+        let id = touch::Finger(0);
+        [
+            Event::Touch(touch::Event::FingerPressed {
+                id,
+                position: point,
+            }),
+            Event::Touch(touch::Event::FingerLifted {
+                id,
+                position: point,
+            }),
+        ]
+    } else {
+        [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]
+    };
+    let mut messages = Vec::new();
+    let mut taken = false;
+    for event in events {
+        let mut shell = Shell::new(&mut messages);
+        view.as_widget_mut().update(
+            &mut tree,
+            &event,
+            Layout::new(&node),
+            mouse::Cursor::Available(point),
+            &renderer,
+            &mut clipboard::Null,
+            &mut shell,
+            &bounds,
+        );
+        taken |= shell.is_event_captured();
+    }
+    drop(view);
+    (messages, taken)
+}
+
+/// The band takes no click and no tap: one beside the buttons is left for the
+/// wake listener, and one on a button still presses it.
+#[test]
+fn the_band_takes_no_click_or_tap() {
+    let (greeter, _) = Greeter::boot();
+    let renderer = renderer("tiny-skia");
+    let icons = icon_boxes(&renderer, &greeter);
+    for touch_screen in [false, true] {
+        let row = icons[0].center_y();
+        let (messages, taken) = press(&greeter, Point::new(40.0, row), touch_screen);
+        assert!(messages.is_empty() && !taken, "{messages:?}");
+
+        for (icon, action) in icons.iter().zip(power::ALL) {
+            let (messages, _) = press(&greeter, icon.center(), touch_screen);
+            let chosen = messages.iter().any(|message| {
+                matches!(message, crate::Message::Reveal(Message::PowerChosen(it)) if *it == action)
+            });
+            assert!(chosen, "{action:?}: {messages:?}");
+        }
     }
 }
