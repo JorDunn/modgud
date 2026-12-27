@@ -5,6 +5,8 @@
 // Test code, not a runtime path; see `main.rs`'s test module.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use image::ImageFormat;
+
 /// Writes a bit stream with the lowest bit of each byte first, as lossless
 /// WebP does.
 #[derive(Default)]
@@ -142,6 +144,14 @@ pub fn segment(marker: u8, content: &[u8]) -> Vec<u8> {
 /// A progressive JPEG in one gray, with this many color components. `scans`
 /// says how often its data is sent.
 pub fn progressive_jpeg(width: u16, height: u16, components: u8, scans: usize) -> Vec<u8> {
+    let blocks = usize::from(width).div_ceil(8) * usize::from(height).div_ceil(8);
+    let data = vec![0; (blocks * usize::from(components)).div_ceil(8)];
+    jpeg_with_data(width, height, components, scans, &data)
+}
+
+/// A progressive JPEG of which each scan has this data. The decoder reads zeros
+/// after the last byte, so even none is enough for a picture of any size.
+fn jpeg_with_data(width: u16, height: u16, components: u8, scans: usize, data: &[u8]) -> Vec<u8> {
     let mut frame = vec![8];
     frame.extend(height.to_be_bytes());
     frame.extend(width.to_be_bytes());
@@ -155,8 +165,6 @@ pub fn progressive_jpeg(width: u16, height: u16, components: u8, scans: usize) -
     // One code: a single zero bit, which says that a block is like the last.
     let mut table = [0; 18];
     table[1] = 1;
-    let blocks = usize::from(width).div_ceil(8) * usize::from(height).div_ceil(8);
-    let data = vec![0; (blocks * usize::from(components)).div_ceil(8)];
 
     let mut file = vec![0xff, 0xd8];
     file.extend(segment(0xdb, &[[0].as_slice(), &[1; 64]].concat()));
@@ -167,8 +175,213 @@ pub fn progressive_jpeg(width: u16, height: u16, components: u8, scans: usize) -
     file.extend(segment(0xc4, &table));
     for _ in 0..scans {
         file.extend(segment(0xda, &scan));
-        file.extend(&data);
+        file.extend(data);
     }
     file.extend([0xff, 0xd9]);
     file
+}
+
+/// A JPEG of 1 x 1 pixel with two more segments in front. The first has the
+/// number `marker` and this content. The second has the number `cover`, and in
+/// it is a whole other JPEG with this side, four components and `scans` scans.
+///
+/// A decoder that reads the first segment to a wrong end can miss the start of
+/// the second, and then it finds the picture inside.
+pub fn jpeg_in_a_segment(
+    marker: u8,
+    content: &[u8],
+    cover: u8,
+    side: u16,
+    scans: usize,
+) -> Vec<u8> {
+    let hidden = jpeg_with_data(side, side, 4, scans, &[]);
+    let mut file = progressive_jpeg(1, 1, 3, 1);
+    let front = [segment(marker, content), segment(cover, &hidden[2..])].concat();
+    file.splice(2..2, front);
+    file
+}
+
+/// Numbers that look random and are the same in every run.
+pub struct Random(pub u32);
+
+impl Random {
+    pub fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.0 >> 8) as usize % limit
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
+
+    fn bytes(&mut self, count: usize) -> Vec<u8> {
+        (0..count).map(|_| self.below(256) as u8).collect()
+    }
+}
+
+/// Cuts a good file into its signature and its segments or chunks. The data of a
+/// JPEG scan stays with the segment in front of it.
+pub fn parts(format: ImageFormat, file: &[u8]) -> Vec<Vec<u8>> {
+    let mut ends = Vec::new();
+    let mut place = match format {
+        ImageFormat::Jpeg => 2,
+        ImageFormat::Png => 8,
+        _ => 12,
+    };
+    while place < file.len() {
+        ends.push(place);
+        let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+        place += match format {
+            ImageFormat::Jpeg if file[place + 1] == 0xd9 => 2,
+            ImageFormat::Jpeg => {
+                let mut length = 2 + usize::from(file[place + 2]) * 256;
+                length += usize::from(file[place + 3]);
+                if file[place + 1] == 0xda {
+                    let data = file[place + length..].windows(2);
+                    let marker = |two: &[u8]| two[0] == 0xff && !matches!(two[1], 0 | 0xd0..=0xd7);
+                    length += data.into_iter().position(marker).unwrap();
+                }
+                length
+            }
+            ImageFormat::Png => 12 + number(place).swap_bytes() as usize,
+            _ => 8 + number(place + 4).next_multiple_of(2) as usize,
+        };
+    }
+    ends.push(file.len());
+    let mut parts = vec![file[..ends[0]].to_vec()];
+    parts.extend(ends.windows(2).map(|two| file[two[0]..two[1]].to_vec()));
+    parts
+}
+
+/// Damages a file where two readers could come to disagree: at the lengths, the
+/// names and the borders of its parts. `other` is a second file of the same
+/// format, and may end up inside.
+pub fn damaged(format: ImageFormat, file: &[u8], other: &[u8], random: &mut Random) -> Vec<u8> {
+    let mut parts = parts(format, file);
+    let others = self::parts(format, other);
+    for _ in 0..=random.below(3) {
+        // Never the signature: without it nothing is read at all.
+        let place = 1 + random.below(parts.len() - 1);
+        match random.below(9) {
+            0 => change_length(format, &mut parts[place], random),
+            1 => rename(format, &mut parts[place], random),
+            2 => {
+                let part = parts[place].clone();
+                parts.insert(1 + random.below(parts.len()), part);
+            }
+            3 if parts.len() > 2 => drop(parts.remove(place)),
+            4 => {
+                let to = 1 + random.below(parts.len() - 1);
+                parts.swap(place, to);
+            }
+            // One part of the other file, or a short one with all of it behind,
+            // inside a part that nobody should look into.
+            5 => parts.insert(place, others[1 + random.below(others.len() - 1)].clone()),
+            6 => {
+                let count = random.below(20);
+                let mut short = part(format, &random.bytes(count));
+                rename(format, &mut short, random);
+                if random.below(4) == 0 {
+                    change_length(format, &mut short, random);
+                }
+                let mut cover = part(format, &others[1..].concat());
+                rename(format, &mut cover, random);
+                parts.splice(place..place, [short, cover]);
+            }
+            7 => {
+                let count = 1 + random.below(4);
+                let stray = (0..count).map(|_| random.pick(&[0, 0xff, 0xd0, 0xd9, 0xda, 0xe0]));
+                parts.insert(place, stray.collect());
+            }
+            _ => {
+                let part = &mut parts[place];
+                for _ in 0..=random.below(3) {
+                    let at = random.below(part.len());
+                    part[at] = random.below(256) as u8;
+                }
+            }
+        }
+    }
+    if format == ImageFormat::Png && random.below(8) != 0 {
+        parts
+            .iter_mut()
+            .skip(1)
+            .for_each(|part| repair_checksum(part));
+    }
+    let mut file = parts.concat();
+    if format == ImageFormat::WebP && random.below(8) != 0 {
+        let length = u32::try_from(file.len() - 8).unwrap();
+        file[4..8].copy_from_slice(&length.to_le_bytes());
+    }
+    file
+}
+
+/// A part with this content and a name that readers skip.
+fn part(format: ImageFormat, content: &[u8]) -> Vec<u8> {
+    match format {
+        ImageFormat::Jpeg => segment(0xfe, content),
+        ImageFormat::Png => png_chunk(b"teSt", content),
+        _ => chunk(b"TEST", content),
+    }
+}
+
+/// Sets the length to a low number, or moves it by a few.
+fn change_length(format: ImageFormat, part: &mut [u8], random: &mut Random) {
+    // Where the lowest byte is, and the one above it.
+    let (low, high) = match format {
+        ImageFormat::Jpeg => (3, 2),
+        ImageFormat::Png => (3, 2),
+        _ => (4, 5),
+    };
+    if part.len() <= low.max(high) {
+        return;
+    }
+    let length = u16::from_be_bytes([part[high], part[low]]);
+    let length = match random.below(3) {
+        0 => random.below(24) as u16,
+        1 => length.wrapping_add(random.below(9) as u16).wrapping_sub(4),
+        _ => random.below(65_536) as u16,
+    };
+    [part[high], part[low]] = length.to_be_bytes();
+}
+
+fn rename(format: ImageFormat, part: &mut [u8], random: &mut Random) {
+    let (place, names): (usize, &[&[u8]]) = match format {
+        ImageFormat::Jpeg => {
+            // Twice for those that the decoder has a reader for.
+            let known = [
+                0xc0, 0xc1, 0xc2, 0xc4, 0xda, 0xdb, 0xdd, 0xe0, 0xe1, 0xe2, 0xed, 0xee,
+            ];
+            if let Some(marker) = part.get_mut(1) {
+                *marker = match random.below(3) {
+                    0 => 0xc0 + random.below(64) as u8,
+                    _ => random.pick(&known),
+                };
+            }
+            return;
+        }
+        ImageFormat::Png => (
+            4,
+            &[
+                b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND", b"acTL", b"fcTL", b"fdAT", b"iCCP",
+            ],
+        ),
+        _ => (
+            0,
+            &[
+                b"VP8X", b"VP8 ", b"VP8L", b"ALPH", b"ANIM", b"ANMF", b"ICCP", b"RIFF",
+            ],
+        ),
+    };
+    if let Some(name) = part.get_mut(place..place + 4) {
+        name.copy_from_slice(random.pick(names));
+    }
+}
+
+/// Without this the decoder refuses nearly every damaged PNG at once.
+fn repair_checksum(part: &mut [u8]) {
+    if let Some(end) = part.len().checked_sub(4).filter(|end| *end >= 8) {
+        let checksum = crc32(&part[4..end]).to_be_bytes();
+        part[end..].copy_from_slice(&checksum);
+    }
 }

@@ -373,7 +373,28 @@ file shows at the next selection or the next start.
     checked from the header first. The decoder never gets the user's file, but a
     new one that `image_sieve.rs` builds from the parts that make up the picture.
     Color profiles, EXIF, XMP, text, previews, extra pictures and animations are
-    not in it, so they can neither be unpacked nor read in two ways.
+    not in it, so they cannot be unpacked.
+-   **One file, two readers.** `image_sieve.rs` counts and the decoder decodes, so
+    both must find the same picture. A decoder can read a part to another end
+    than its length says, and then find a second picture inside the next part.
+    So a part is not kept only because its length fits in the file.
+    -   *JPEG.* The content of every segment that is kept must end exactly where
+        the reader in `zune-jpeg` for that kind stops, and a file where it does
+        not is refused. Adobe's color segment is written anew. The JFIF segment,
+        APP0, is left out: that reader takes one byte too many from a short one,
+        and nothing in it changes the picture.
+    -   *PNG.* One header, and it comes first. The decoder goes by the length of a
+        chunk alone, so the chunks themselves are copied.
+    -   *WebP.* The file header, the chunk headers and the canvas are written
+        anew. The picture data is copied, and `vp8l.rs` reads the lossless kind
+        as the decoder does.
+    -   *Checked again.* Before the pixels get their memory, the size and the
+        number of bytes that the decoder reports are compared with what was
+        counted. If they differ, the file is refused.
+    -   *Tested.* The gate puts a whole JPEG behind every kind of short segment,
+        and gives 6,000 damaged files to both readers. Random damage alone is a
+        weak test here: with the old handling of APP0 put back, it found the
+        difference in 2 of 1,000,000 files.
 -   **Memory.** One load takes at most 560 MiB, and that is checked before a
     decoder starts. The decoded pixels have a limit of 256 MiB in the `image`
     crate, but the decoders have none for what they need besides. So
@@ -395,7 +416,8 @@ file shows at the next selection or the next start.
         software renderer, the whole process reached 996 MB with that 14 MiB
         JPEG.
     -   The sums follow the code of the decoders in `Cargo.lock`. After an
-        update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again.
+        update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again, and
+        run `damage_files` in `image_sieve.rs` with a high number of files.
 -   **Time.** A load runs on its own thread, and the login never waits for it.
     One load runs at a time. A thread cannot be stopped, so one that takes over
     10 seconds is given up but keeps its place until it has really ended. Its

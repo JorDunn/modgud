@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use iced::futures::{SinkExt, Stream};
 use iced::widget::image::Handle;
-use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
 
 use crate::image_sieve::{sift, too_much_memory};
@@ -215,9 +215,14 @@ pub fn decode(file: Vec<u8>) -> Loaded {
     limits.max_alloc = Some(MAX_PIXEL_BYTES);
     let bytes = std::io::Cursor::new(sifted.bytes.as_slice());
     let mut reader = ImageReader::with_format(bytes, format);
-    reader.limits(limits);
-    // Reads the header, checks the limits, and only then decodes.
-    let image = reader.decode().map_err(reason)?;
+    reader.limits(limits.clone());
+    // Reads the header and checks the sides.
+    let decoder = reader.into_decoder().map_err(reason)?;
+    if !sifted.fits(&decoder) {
+        return Err("the decoder finds another picture in it".to_string());
+    }
+    limits.reserve(decoder.total_bytes()).map_err(reason)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(reason)?;
 
     let pixels = shrink(image).into_rgba8();
     let (width, height) = pixels.dimensions();
