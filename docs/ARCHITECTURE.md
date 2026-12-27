@@ -56,6 +56,8 @@ src/
 ├── greetd.rs           # GreetdBackend: the socket at $GREETD_SOCK
 ├── wallpaper.rs        # the machine's image: decode, downscale, cache under the state folder
 ├── user_wallpaper.rs   # a user's own image: hostile input, opened and decoded with limits
+├── image_sieve.rs      # rebuilds a user's image with the picture only, and adds up the memory
+├── vp8l.rs             # the same sum for lossless WebP, from its bit stream
 ├── backdrop.rs         # which image shows, one load at a time, and the fade
 ├── state_file.rs       # state.toml, read and atomic write
 ├── system_theme.rs     # theme.toml and theme files → the Midgard Theme
@@ -307,10 +309,12 @@ the login screen. A program in the user's session writes the file, for example
 | | |
 |---|---|
 | Path | `/var/lib/midgard-wallpapers/<uid>/wallpaper`. `<uid>` is the user id in decimal. The name has no extension. |
-| Format | JPEG, PNG or WebP, recognized by its content. No animated WebP. A JPEG must end with its end marker. |
+| Format | JPEG, PNG or WebP, recognized by its content. No animated WebP. No file that is cut off. A JPEG with at most 32 scans; usual programs write 1 to 18. |
+| Memory | Decoding must not need more than 560 MiB. Files from usual programs within the other limits are under that, with two exceptions if they are very large: a progressive JPEG with four color components (CMYK), and a lossy WebP with alpha. Up to 7680 x 4320 those fit too. |
+| Time | Reading and decoding must take less than 10 seconds, also on a slow machine. The number of pixels counts most, so 3840 or less per side is also the safe choice here. |
 | Size | At most 16 MiB (16,777,216 bytes). |
 | Dimensions | At most 7680 pixels on each side. Modgud scales anything over 3840 pixels down with a simple filter, so 3840 or less looks best. |
-| Color | 8 bits for each channel. More is refused when the decoded pixels need over 256 MiB. Write it opaque, and already turned the right way up: Modgud ignores color profiles and orientation tags. |
+| Color | 8 bits for each channel. With 16 bits, at most as many pixels as 7680 x 4320 has. Write it opaque, and already turned the right way up: Modgud ignores color profiles and orientation tags. |
 | Type | A regular file. Not a symlink, also not in place of the folder, and not on a file system mounted over the folder. |
 | Owner | The user `<uid>`. |
 | Group, mode | Group `greeter`, mode `0640`. |
@@ -339,9 +343,11 @@ the login screen. A program in the user's session writes the file, for example
     a dot. The folder is setgid, so the file gets the group `greeter`. A file that
     was created elsewhere and moved in keeps its old group, and Modgud cannot read
     it.
-3.  Write the image. Then set the mode to `0640` with `fchmod`. Do not count on
+3.  Write the image. Set the mode to `0640` with `fchmod`. Do not count on
     the mode it was created with: `mkstemp` gives `0600`, and the umask can take
-    the group's right away. A rename keeps the group and the mode.
+    the group's right away. A rename keeps the group and the mode. Then call
+    `fsync` on the file: without it, a power loss after the rename can leave an
+    empty file, which Modgud refuses.
 4.  Rename the temporary file to `wallpaper`. Modgud then sees the old image or
     the new one, never half of one.
 5.  To stop sharing, delete `wallpaper`.
@@ -364,17 +370,42 @@ file shows at the next selection or the next start.
     the owner and the size are read from that handle, and the same handle is
     reopened for reading, without blocking. The read stops at the size limit.
 -   **Decoding.** Only the three formats reach a decoder. The dimensions are
-    checked from the header first. The `image` crate does not check them in every
-    place: a WebP file can hold a frame larger than the size it states, so Modgud
-    looks at the frame itself.
--   **Memory.** The decoded pixels are limited to 256 MiB. The JPEG and WebP
-    decoders use working memory that the crate does not count; the dimensions
-    limit it. In a test, the worst case was a progressive JPEG of 7680 x 7680,
-    with about 530 MB for the moment of decoding. One load runs at a time, and at
-    most three pictures are held during a fade, one otherwise, besides the
-    machine's own.
--   **Time.** A load runs on its own thread and is given up after 10 seconds. The
-    login never waits for it.
+    checked from the header first. The decoder never gets the user's file, but a
+    new one that `image_sieve.rs` builds from the parts that make up the picture.
+    Color profiles, EXIF, XMP, text, previews, extra pictures and animations are
+    not in it, so they can neither be unpacked nor read in two ways.
+-   **Memory.** One load takes at most 560 MiB, and that is checked before a
+    decoder starts. The decoded pixels have a limit of 256 MiB in the `image`
+    crate, but the decoders have none for what they need besides. So
+    `image_sieve.rs` adds that up from the file: the coefficients of a JPEG that
+    is sent in several scans, the planes and the alpha of a lossy WebP, and the
+    code tables of a lossless one, for which `vp8l.rs` reads the stream up to the
+    pixels. A file with a higher sum is refused.
+    -   *Why so much.* A progressive JPEG of 7680 x 7680 with full color needs
+        506 MiB for its pixels and coefficients, plus the file twice. A lower
+        limit would need a lower limit for the sides.
+    -   *Measured.* The worst file that is still accepted took 551 MiB: a
+        progressive JPEG with four components, as large as the sum allows. An
+        ordinary progressive JPEG of 14 MiB at 7680 x 7680 took 519 MiB. These
+        are the highest resident memory of a release build on x86-64, less what
+        the process had before. The command is at `measure_the_memory` in
+        `image_sieve.rs`. A test in the gate does the same with small pictures.
+    -   *On top of that* comes the greeter itself, with the machine's image and
+        up to three pictures during a fade, one otherwise. In a VM with a
+        software renderer, the whole process reached 996 MB with that 14 MiB
+        JPEG.
+    -   The sums follow the code of the decoders in `Cargo.lock`. After an
+        update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again.
+-   **Time.** A load runs on its own thread, and the login never waits for it.
+    One load runs at a time. A thread cannot be stopped, so one that takes over
+    10 seconds is given up but keeps its place until it has really ended. Its
+    picture is not used, and that user's file is not tried again until the next
+    start. **Until it ends, no other picture is loaded**: whoever is selected
+    then sees the machine's image. If it never ends, that lasts until the next
+    start. Passwords, keys and greetd are not affected.
+-   **Between two users.** The last user's picture stays for up to half a second
+    while the next one loads. If that takes longer, the machine's image comes in
+    between, so nobody's picture stays behind another user's name.
 -   **No cache on disk.** Only the machine's image has one. A user can set any
     time stamp on their own file, so a cache could show an old image, and one for
     every user would need a limit of its own.

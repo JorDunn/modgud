@@ -424,8 +424,10 @@ cp <your-wallpaper-file> .new && chmod 640 .new && mv .new wallpaper
 Delete the file to stop.
 
 The image is a JPEG, PNG or WebP file of at most 16 MiB, and at most 7680
-pixels on each side. If there is no file, or Modgud cannot use it, you see the
-image that the config names, or else the plain background.
+pixels on each side. A few very large files are refused because decoding them
+would take too much memory, for example a progressive CMYK photo of 7680 x 7680.
+If there is no file, or Modgud cannot use it, you see the image that the config
+names, or else the plain background.
 
 Know this before you use it:
 
