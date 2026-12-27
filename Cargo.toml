@@ -107,6 +107,10 @@ chrono = "0.4"
 # own `image` feature, so a direct dependency costs nothing extra in the
 # binary.
 image = "0.25"
+# `openat2` and `O_PATH`, without unsafe code, to open the wallpaper that a user
+# shares (`src/user_wallpaper.rs`). `std` cannot refuse a symlink in the middle
+# of a path. Already in the tree through iced and tokio's relatives.
+rustix = { version = "1", features = ["fs", "process"] }
 # `getpwuid_r`/`getpwnam_r` (`modules/users.rs`'s `/etc/passwd` fallback path
 # — AccountsService is inactive in the verified environment) and the greeter
 # process's own uid/gid lookups. Already in the tree transitively (zbus,

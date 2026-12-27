@@ -33,7 +33,7 @@ Binding. Each row is the current behavior.
 | Power | Shut down, restart and suspend through logind on the system bus, always with `interactive = false`. A polkit rule in `contrib/` allows them for the `greeter` user. Each needs a second activation between 250 ms and 3 s after the first. The theme's focus ring shows on the button that Enter would press, so only while picking a user. |
 | Battery | Shown when a battery is present: glyph and percentage, in the accent text color while charging. |
 | Temperature | Not shown, as the [style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/MIDGARD-STYLE-GUIDE.md) asks. Outdoor temperature would need a network call from the login screen. |
-| Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. The scrim is `LockRest` at rest and `LockAwake` otherwise. |
+| Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. Over it comes the wallpaper of the selected user, if that user shares one: see "Login wallpapers". The scrim is `LockRest` at rest and `LockAwake` otherwise. |
 | Config | The `[greeter]` table of `midgard/config.toml` in the system config folders (`$XDG_CONFIG_DIRS`, `/etc/xdg` by default), found and parsed by `midgard-config`. The first file that exists is used; files are not merged. A user's own folders are never read. Read once at start. A file that cannot be read or is not valid TOML gives one warning and the default settings; a bad value gives one warning and costs only that setting. Never a failure to start. The older `/etc/xdg/midgard/greeter.toml` is not read, and gives one warning while it is there. |
 | State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
@@ -54,7 +54,11 @@ src/
 ├── config.rs           # [greeter] in config.toml → GreeterConfig
 ├── backend.rs          # Backend trait, Step, Password; FakeBackend for tests
 ├── greetd.rs           # GreetdBackend: the socket at $GREETD_SOCK
-├── wallpaper.rs        # decode, downscale, cache under the state folder
+├── wallpaper.rs        # the machine's image: decode, downscale, cache under the state folder
+├── user_wallpaper.rs   # a user's own image: hostile input, opened and decoded with limits
+├── image_sieve.rs      # rebuilds a user's image with the picture only, and adds up the memory
+├── vp8l.rs             # the same sum for lossless WebP, from its bit stream
+├── backdrop.rs         # which image shows, one load at a time, and the fade
 ├── state_file.rs       # state.toml, read and atomic write
 ├── system_theme.rs     # theme.toml and theme files → the Midgard Theme
 ├── screen_tests.rs     # tests that draw every screen without a display
@@ -73,7 +77,9 @@ contrib/
 ├── greetd/config.toml.example               # points greetd at niri
 ├── niri-greeter.kdl                         # niri config for the greeter
 ├── polkit/50-midgard-greeter.rules          # power actions for the greeter user
-├── tmpfiles.d/midgard-greeter.conf          # the state folder
+├── tmpfiles.d/midgard-greeter.conf          # the state folder, the parent of the login wallpapers
+├── systemd/midgard-wallpaper-folder@.service         # creates one user's wallpaper folder
+├── systemd/user@.service.d/midgard-wallpaper.conf    # starts that unit at login
 ├── systemd/greetd.service.d/plymouth.conf   # optional, untested
 └── aur/PKGBUILD                             # package template, filled in by CI
 ```
@@ -133,7 +139,7 @@ pub trait Backend: Send + Sync + 'static {
 
 ## App shape
 
-`Greeter` in `main.rs` holds the theme, config, wallpaper, clock, battery,
+`Greeter` in `main.rs` holds the theme, config, backdrop, clock, battery,
 keyboard state, the greetd connection and one `Reveal`. The connection is
 `Option<Result<Arc<dyn Backend>, String>>`: not resolved yet, connected, or
 failed. `Reveal` owns everything a transition needs, including the users, the
@@ -152,6 +158,14 @@ sessions, the saved state and the power confirmation.
     `Reveal` content is drawn only when awake.
 -   Two key listeners run side by side. The one that feeds `Reveal` drops the
     content of every key. The other feeds only the Caps Lock inference.
+-   After every message that can change the selection, `Greeter` asks
+    `Reveal::selected` whose turn it is and tells `Backdrop`. That is a question
+    and not an `Effect`, because a click on a tile already has one: it starts
+    the login. `Backdrop` is pure too. It returns an `Errand`, and
+    `Greeter::run` turns that into work.
+-   Images are read and decoded on plain threads, not in tokio's blocking pool.
+    A runtime waits for that pool when it ends, so a large image would hold up
+    the handoff to the session.
 -   The user list, the wallpaper, the greetd connection and the keyboard layouts
     load as separate tasks, so a slow one never blocks the first frame.
 
@@ -281,6 +295,152 @@ Binding. A change that breaks one of these is a security defect.
 8.  **No `dev-*` cargo feature.** `fake-greetd` is the development bypass, and it
     refuses to bind the real greetd's socket.
 
+9.  **A user's wallpaper is hostile input.** Every rule in the reader's half of
+    "Login wallpapers" holds for every file, before anybody has logged in.
+
+## Login wallpapers
+
+Binding, and a contract with other programs. A user can share one wallpaper with
+the login screen. A program in the user's session writes the file, for example
+[vordr](https://github.com/JorDunn/vordr), and Modgud reads it.
+
+### The file
+
+| | |
+|---|---|
+| Path | `/var/lib/midgard-wallpapers/<uid>/wallpaper`. `<uid>` is the user id in decimal. The name has no extension. |
+| Format | JPEG, PNG or WebP, recognized by its content. No animated WebP. No file that is cut off. A JPEG with at most 32 scans; usual programs write 1 to 18. |
+| Memory | Decoding must not need more than 560 MiB. Files from usual programs within the other limits are under that, with two exceptions if they are very large: a progressive JPEG with four color components (CMYK), and a lossy WebP with alpha. Up to 7680 x 4320 those fit too. |
+| Time | Reading and decoding must take less than 10 seconds, also on a slow machine. The number of pixels counts most, so 3840 or less per side is also the safe choice here. |
+| Size | At most 16 MiB (16,777,216 bytes). |
+| Dimensions | At most 7680 pixels on each side. Modgud scales anything over 3840 pixels down with a simple filter, so 3840 or less looks best. |
+| Color | 8 bits for each channel. With 16 bits, at most as many pixels as 7680 x 4320 has. Write it opaque, and already turned the right way up: Modgud ignores color profiles and orientation tags. |
+| Type | A regular file. Not a symlink, also not in place of the folder, and not on a file system mounted over the folder. |
+| Owner | The user `<uid>`. |
+| Group, mode | Group `greeter`, mode `0640`. |
+
+### The folder
+
+-   `/var/lib/midgard-wallpapers` is `0711 root:root`, from tmpfiles.d. Nobody
+    but root can add a folder to it or list it.
+-   `/var/lib/midgard-wallpapers/<uid>` is `2750 <uid>:greeter`. The user writes,
+    Modgud reads, and other users cannot get in.
+    `midgard-wallpaper-folder@<uid>.service` creates it as root, for user ids
+    from 1000 to 60000. A drop-in for `user@.service` starts that unit when the
+    user's service manager starts, which is at the first login and not at a
+    second one next to it. The unit also puts the owner, group and mode back if
+    the user has changed them. It touches nothing inside the folder.
+-   The unit can never stop or delay a login. The drop-in has `Wants=` and no
+    ordering, so the two run side by side. **So the folder may appear a moment
+    after the session starts, or not at all.** After Modgud is installed, it
+    appears at the user's next login.
+
+### What the writer does
+
+1.  Never create the folder. If it is not there yet, wait a little and look
+    again; if it stays away, give up with one warning.
+2.  Create a temporary file **in that same folder**, with a name that starts with
+    a dot. The folder is setgid, so the file gets the group `greeter`. A file that
+    was created elsewhere and moved in keeps its old group, and Modgud cannot read
+    it.
+3.  Write the image. Set the mode to `0640` with `fchmod`. Do not count on
+    the mode it was created with: `mkstemp` gives `0600`, and the umask can take
+    the group's right away. A rename keeps the group and the mode. Then call
+    `fsync` on the file: without it, a power loss after the rename can leave an
+    empty file, which Modgud refuses.
+4.  Rename the temporary file to `wallpaper`. Modgud then sees the old image or
+    the new one, never half of one.
+5.  To stop sharing, delete `wallpaper`.
+
+Modgud reads the file when the user is selected, and does not watch it. A changed
+file shows at the next selection or the next start.
+
+### What the reader does
+
+-   **Which image.** At rest, the last user's. Then the user whose tile has the
+    focus, and during a login the user who logs in. On a power button or a
+    session pill, the last one stays. On "Not listed?" and with
+    `show-user-list = false`, the machine's own image: a hidden list must not
+    give accounts away.
+-   **Fallback.** If the file is missing or refused, the image that `wallpaper` in
+    the config names, then the plain background. One line in the log for each
+    user says why.
+-   **Opening.** One `openat2` lookup that refuses symlinks and other mounts, with
+    `O_PATH`, so that a pipe cannot block and a device is not opened. The type,
+    the owner and the size are read from that handle, and the same handle is
+    reopened for reading, without blocking. The read stops at the size limit.
+-   **Decoding.** Only the three formats reach a decoder. The dimensions are
+    checked from the header first. The decoder never gets the user's file, but a
+    new one that `image_sieve.rs` builds from the parts that make up the picture.
+    Color profiles, EXIF, XMP, text, previews, extra pictures and animations are
+    not in it, so they cannot be unpacked.
+-   **One file, two readers.** `image_sieve.rs` counts and the decoder decodes, so
+    both must find the same picture. A decoder can read a part to another end
+    than its length says, and then find a second picture inside the next part.
+    So a part is not kept only because its length fits in the file.
+    -   *JPEG.* The content of every segment that is kept must end exactly where
+        the reader in `zune-jpeg` for that kind stops, and a file where it does
+        not is refused. Adobe's color segment is written anew. The JFIF segment,
+        APP0, is left out: that reader takes one byte too many from a short one,
+        and nothing in it changes the picture.
+    -   *PNG.* One header, and it comes first. The decoder goes by the length of a
+        chunk alone, so the chunks themselves are copied.
+    -   *WebP.* The file header, the chunk headers and the canvas are written
+        anew. The picture data is copied, and `vp8l.rs` reads the lossless kind
+        as the decoder does.
+    -   *Checked again.* Before the pixels get their memory, the size and the
+        number of bytes that the decoder reports are compared with what was
+        counted. If they differ, the file is refused.
+    -   *Tested.* The gate puts a whole JPEG behind every kind of short segment,
+        and gives 6,000 damaged files to both readers. Random damage alone is a
+        weak test here: with the old handling of APP0 put back, it found the
+        difference in 2 of 1,000,000 files.
+-   **Memory.** One load takes at most 560 MiB, and that is checked before a
+    decoder starts. The decoded pixels have a limit of 256 MiB in the `image`
+    crate, but the decoders have none for what they need besides. So
+    `image_sieve.rs` adds that up from the file: the coefficients of a JPEG that
+    is sent in several scans, the planes and the alpha of a lossy WebP, and the
+    code tables of a lossless one, for which `vp8l.rs` reads the stream up to the
+    pixels. A file with a higher sum is refused.
+    -   *Why so much.* A progressive JPEG of 7680 x 7680 with full color needs
+        506 MiB for its pixels and coefficients, plus the file twice. A lower
+        limit would need a lower limit for the sides.
+    -   *Measured.* The worst file that is still accepted took 551 MiB: a
+        progressive JPEG with four components, as large as the sum allows. An
+        ordinary progressive JPEG of 14 MiB at 7680 x 7680 took 519 MiB. These
+        are the highest resident memory of a release build on x86-64, less what
+        the process had before. The command is at `measure_the_memory` in
+        `image_sieve.rs`. A test in the gate does the same with small pictures.
+    -   *On top of that* comes the greeter itself, with the machine's image and
+        up to three pictures during a fade, one otherwise. In a VM with a
+        software renderer, the whole process reached 996 MB with that 14 MiB
+        JPEG.
+    -   The sums follow the code of the decoders in `Cargo.lock`. After an
+        update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again, and
+        run `damage_files` in `image_sieve.rs` with a high number of files.
+-   **Time.** A load runs on its own thread, and the login never waits for it.
+    One load runs at a time. A thread cannot be stopped, so one that takes over
+    10 seconds is given up but keeps its place until it has really ended. Its
+    picture is not used, and that user's file is not tried again until the next
+    start. **Until it ends, no other picture is loaded**: whoever is selected
+    then sees the machine's image. If it never ends, that lasts until the next
+    start. Passwords, keys and greetd are not affected.
+-   **Between two users.** The last user's picture stays for up to half a second
+    while the next one loads. If that takes longer, the machine's image comes in
+    between, so nobody's picture stays behind another user's name.
+-   **No cache on disk.** Only the machine's image has one. A user can set any
+    time stamp on their own file, so a cache could show an old image, and one for
+    every user would need a limit of its own.
+-   **The fade** takes the theme's `motion.wake`. Under reduced motion the theme
+    makes that 0, and the image changes at once.
+
+### What this accepts
+
+-   Anybody who can see the login screen can see these images, without a password.
+-   A user can fill the disk through their own folder. Nothing limits it.
+-   The folder of a deleted account stays. A new account with the same user id
+    gets it, with the image in it. Whoever deletes an account deletes the folder.
+
 ## Environment
 
 -   The `greeter` user's home is `/`. Every writable path is under `state-dir`,
@@ -315,8 +475,19 @@ Binding. A change that breaks one of these is a security defect.
 -   **The screen goes blank briefly** between the greeter's niri quitting and the
     user's session drawing. This cannot be avoided with this design.
 
+-   **The log is lost under the shipped niri config.** niri gives the programs it
+    starts no standard output or error, so no line that Modgud writes reaches the
+    journal. To see them, run it as `modgud 2>&1 | systemd-cat -t modgud` in
+    `/etc/greetd/niri-greeter.kdl`.
+-   **The login wallpapers have had no security review yet.** They need one
+    before a release.
+
 ## Recorded deviations
 
+-   The style guide's list of what may animate has no change of wallpaper. The
+    maintainer decided on the fade in
+    [#45](https://github.com/JorDunn/modgud/issues/45). It uses the token for the
+    wake of the login screen.
 -   The background color in `contrib/niri-greeter.kdl` is a fixed `#0C0A00`, not
     a theme color. niri draws it, and niri cannot read the theme. It shows
     before Modgud draws, after Modgud ends, and on every display that Modgud is

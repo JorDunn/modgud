@@ -37,15 +37,19 @@
 //! `Task::perform`ed from `boot`) and cached under `config.state_dir` — see
 //! `wallpaper.rs`'s module doc comment for why `Handle::from_rgba`
 //! specifically, and for the post-load warm-up burst
-//! ([`WALLPAPER_WARMUP_FRAMES`]/[`WALLPAPER_WARMUP_INTERVAL`], ported from
-//! saola-lockscreen's identical fix) that closes the gap between "the
-//! texture finished uploading to the GPU" and "something actually asked
-//! for a redraw".
+//! ([`WALLPAPER_WARMUP_INTERVAL`], ported from saola-lockscreen's identical
+//! fix) that closes the gap between "the texture finished uploading to the
+//! GPU" and "something actually asked for a redraw".
+//!
+//! Over it comes the wallpaper of the selected user. After every message that
+//! can change the selection, `Greeter::follow_selection` asks the reveal
+//! machine who is selected and tells `backdrop.rs`, which decides what to load
+//! and what to draw. `user_wallpaper.rs` reads the file.
 //!
 //! **Layering**, back to front: an unconditional container in the theme's
-//! plain background color (the wallpaper's fallback — if `self.wallpaper` is
-//! `None`, or the image layer above it draws nothing, the color shows through
-//! with no `if`/`else` needed here), the wallpaper image when loaded (`ContentFit::Cover`), the §7
+//! plain background color (the wallpaper's fallback — if there is no image, or
+//! the image layer above it draws nothing, the color shows through
+//! with no `if`/`else` needed here), the wallpaper ([`Backdrop::view`]), the §7
 //! lock/greeter scrim (`ScrimKind::LockRest` at rest, `LockAwake` once the
 //! reveal machine is awake), the centred clock/date column (`modules::clock`)
 //! plus the reveal surface and the backend-error message when present, and the
@@ -124,12 +128,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::alignment::Horizontal::Right;
 use iced::widget::{column, container, image, row, stack, Space};
-use iced::{padding, window, Center, ContentFit, Element, Fill, Task};
+use iced::{padding, window, Center, Element, Fill, Task};
 use midgard::style::container::{scrim, ScrimKind};
-use midgard::theme::TypeRole;
+use midgard::theme::{TypeRole, BEHAVIOUR};
 use midgard::widget::text::error as error_text;
 use midgard::{style, to_iced_theme, Chrome, Theme};
 
+use backdrop::{Backdrop, Errand};
 use backend::{Backend, Step, StepFuture};
 use config::GreeterConfig;
 use greetd::GreetdBackend;
@@ -138,13 +143,20 @@ use modules::clock::Clock;
 use modules::keyboard::Keyboard;
 use modules::reveal::{Effect, RequestId, Reveal};
 use modules::users::Roster;
+use user_wallpaper::Progress;
 
+mod backdrop;
 mod backend;
 mod config;
 mod greetd;
+#[cfg(test)]
+mod hostile_images;
+mod image_sieve;
 mod modules;
 mod state_file;
 mod system_theme;
+mod user_wallpaper;
+mod vp8l;
 mod wallpaper;
 
 /// Draws every screen without a display, to test what a theme can do to it.
@@ -159,15 +171,12 @@ mod screen_tests;
 #[cfg(test)]
 mod fake_server;
 
-/// How many post-load redraw ticks `Message::WallpaperLoaded` arms, and how
-/// far apart they fire — ported from saola-lockscreen's identical fix (see
-/// its `main.rs` module doc comment's "warm-up ticks" section for the full
-/// `iced_wgpu` investigation this is based on). Ten ticks 100ms apart is
-/// deliberately generous: the GPU upload itself takes milliseconds, and the
-/// subscription that arms these disarms itself once the counter runs out
-/// (`Greeter::subscription`), so an at-rest surface still wakes only once a
-/// minute (the clock's own tick) once the burst is spent.
-const WALLPAPER_WARMUP_FRAMES: u8 = 10;
+/// How far apart the redraws after a new wallpaper are — ported from
+/// saola-lockscreen's identical fix (see its `main.rs` module doc comment's
+/// "warm-up ticks" section for the full `iced_wgpu` investigation this is based
+/// on). [`Backdrop`] counts them, and the subscription that arms these disarms
+/// itself once it has had enough (`Greeter::subscription`), so an at-rest
+/// surface still wakes only once a minute (the clock's own tick).
 const WALLPAPER_WARMUP_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Set in exactly **one** place — [`Greeter::apply`]'s `Effect::Exit` arm,
@@ -194,6 +203,7 @@ const WALLPAPER_WARMUP_INTERVAL: Duration = Duration::from_millis(100);
 static HANDED_OFF: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
+    user_wallpaper::silence_decoder_panics();
     let result = iced::application(Greeter::boot, Greeter::update, Greeter::view)
         .theme(Greeter::theme)
         .subscription(Greeter::subscription)
@@ -255,14 +265,11 @@ struct Greeter {
     /// is read in `Greeter::apply`'s `Effect::Start` arm — `state_dir` is
     /// where `record_start` writes.
     config: GreeterConfig,
-    /// The §7 wallpaper ground. `None` until `Message::WallpaperLoaded`
-    /// delivers a handle (or forever, on any decode failure) — either way,
-    /// `None` means "draw the plain background instead", the same fallback for
-    /// every case (see `wallpaper.rs`'s doc comment).
-    wallpaper: Option<image::Handle>,
-    /// Redraw ticks left in the post-load warm-up burst. Zero — the steady
-    /// state — means the warm-up subscription is not armed at all.
-    wallpaper_warmup: u8,
+    /// The §7 wallpaper ground: which picture shows, and the fade between
+    /// two. The machine's own arrives with `Message::WallpaperLoaded`, a
+    /// user's with `Message::UserWallpaperLoaded`; with neither, the plain
+    /// background shows.
+    backdrop: Backdrop,
     /// The centred clock + date module. Stateless (see that module's doc
     /// comment) — kept as a field only for the same module-uniformity
     /// reason saola-panel keeps its own empty `Clock` field.
@@ -358,8 +365,7 @@ impl Greeter {
         let greeter = Greeter {
             theme: system_theme::load(),
             config,
-            wallpaper: None,
-            wallpaper_warmup: 0,
+            backdrop: Backdrop::new(Instant::now()),
             clock: Clock,
             battery: Battery::default(),
             backend: None,
@@ -399,24 +405,43 @@ impl Greeter {
             // the plain background, per the fallback contract `wallpaper.rs`
             // documents.
             Message::WallpaperLoaded(handle) => {
-                // Arm the warm-up burst only when there is actually a
-                // texture to upload — a `None` wallpaper stays `None` forever,
-                // so extra frames would be pure waste.
-                self.wallpaper_warmup = if handle.is_some() {
-                    WALLPAPER_WARMUP_FRAMES
-                } else {
-                    0
-                };
-                self.wallpaper = handle;
+                self.backdrop.machine_loaded(handle);
                 Task::none()
             }
 
-            // A warm-up tick. Like the clock's `Tick`, arriving is its
-            // whole job — the redraw it causes is what lets the async GPU
-            // upload's result reach the screen. This arm only counts the
-            // burst down so `subscription` disarms the timer.
+            // The wallpaper of a selected user, or why it is not used. By now
+            // somebody else may be selected; the backdrop sorts that out.
+            Message::UserWallpaperLoaded(uid, loaded) => {
+                let now = Instant::now();
+                let errand = self.backdrop.loaded(uid, loaded, &self.theme, now);
+                self.run(errand)
+            }
+
+            Message::UserWallpaperOverdue(uid) => {
+                let errand = self.backdrop.overdue(uid, &self.theme, Instant::now());
+                self.run(errand)
+            }
+
+            Message::WallpaperAwaited => {
+                let errand = self.backdrop.waited(&self.theme, Instant::now());
+                self.run(errand)
+            }
+
+            Message::WallpaperUploaded(id) => {
+                self.backdrop.uploaded(id, &self.theme, Instant::now());
+                Task::none()
+            }
+
+            // A warm-up tick. Like the clock's `Tick`, arriving is most of
+            // its job — the redraw it causes is what lets the async GPU
+            // upload's result reach the screen.
             Message::WallpaperWarmed => {
-                self.wallpaper_warmup = self.wallpaper_warmup.saturating_sub(1);
+                self.backdrop.warmed(&self.theme, Instant::now());
+                Task::none()
+            }
+
+            Message::WallpaperFaded => {
+                self.backdrop.advance(&self.theme, Instant::now());
                 Task::none()
             }
 
@@ -433,7 +458,7 @@ impl Greeter {
             // `WallpaperLoaded`/`BackendConnected`.
             Message::UsersLoaded(roster) => {
                 self.reveal.set_users(roster);
-                Task::none()
+                self.follow_selection()
             }
 
             // The caps-lock heuristic and the layout name. `Keyboard::
@@ -455,7 +480,38 @@ impl Greeter {
             // time (see that module's doc comment).
             Message::Reveal(message) => {
                 let effect = self.reveal.update(message, Instant::now());
-                self.apply(effect)
+                let work = self.apply(effect);
+                // Second, so that a login never waits for a picture.
+                Task::batch([work, self.follow_selection()])
+            }
+        }
+    }
+
+    /// Shows the wallpaper of whoever is selected now. Cheap when nothing has
+    /// changed.
+    fn follow_selection(&mut self) -> Task<Message> {
+        let selected = self.reveal.selected();
+        let errand = self.backdrop.select(selected, &self.theme, Instant::now());
+        self.run(errand)
+    }
+
+    /// Starts what the backdrop asks for. None of it touches the login: the
+    /// file is read on a thread of its own.
+    fn run(&self, errand: Errand) -> Task<Message> {
+        match errand {
+            Errand::None => Task::none(),
+            Errand::Load(uid) => Task::run(
+                user_wallpaper::load_steps(self.config.user_wallpaper_dir.clone(), uid),
+                move |progress| match progress {
+                    Progress::Overdue => Message::UserWallpaperOverdue(uid),
+                    Progress::Ended(loaded) => Message::UserWallpaperLoaded(uid, loaded),
+                },
+            ),
+            Errand::Upload(picture) => {
+                let id = picture.id();
+                // An error means that the picture cannot be drawn. It then
+                // shows nothing, whether its fade starts or not.
+                image::allocate(picture).map(move |_| Message::WallpaperUploaded(id))
             }
         }
     }
@@ -626,15 +682,7 @@ impl Greeter {
             .center_x(Fill)
             .center_y(Fill);
 
-        let mut layers = stack![ground];
-        if let Some(wallpaper) = &self.wallpaper {
-            layers = layers.push(
-                image(wallpaper.clone())
-                    .width(Fill)
-                    .height(Fill)
-                    .content_fit(ContentFit::Cover),
-            );
-        }
+        let mut layers = stack![ground, self.backdrop.view(&self.theme)];
         // §7's two lock/greeter scrims: `LockRest` at rest (strong enough for
         // the clock to stay readable on any wallpaper), `LockAwake` once
         // anything is asked of the user.
@@ -688,13 +736,13 @@ impl Greeter {
         layers.into()
     }
 
-    /// Five things:
+    /// Nine things:
     ///
     /// 1. The clock's minute-aligned tick — a greeter always shows the
     ///    time.
     /// 2. The battery's D-Bus feed.
     /// 3. The wallpaper's post-load warm-up burst, armed for about a
-    ///    second after `Message::WallpaperLoaded` and `none` otherwise.
+    ///    second after a new picture and `none` otherwise.
     /// 4. The reveal machine's own timer — the idle-timeout tick while
     ///    awake, the failure countdown while delaying, and `none` at rest
     ///    (see `modules::reveal::Reveal::subscription`), so an untouched
@@ -710,9 +758,24 @@ impl Greeter {
     ///    into #5's listener: #5 deliberately drops every key's content before
     ///    it reaches `reveal::Message`, and the caps heuristic needs exactly
     ///    the content #5 throws away.
+    /// 8. The redraws of a fade from one wallpaper to the next, at the pace
+    ///    the theme library sets for every animation, and only during one.
+    /// 9. A look at the clock while one user's wallpaper is behind another
+    ///    user's name, so that the machine's own can take its place.
     fn subscription(&self) -> iced::Subscription<Message> {
-        let warmup = if self.wallpaper_warmup > 0 {
+        let fade = if self.backdrop.is_fading() {
+            iced::time::every(Duration::from_millis(BEHAVIOUR.frame.into()))
+                .map(|_instant| Message::WallpaperFaded)
+        } else {
+            iced::Subscription::none()
+        };
+        let warmup = if self.backdrop.is_warming() {
             iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperWarmed)
+        } else {
+            iced::Subscription::none()
+        };
+        let wait = if self.backdrop.is_waiting() {
+            iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperAwaited)
         } else {
             iced::Subscription::none()
         };
@@ -733,6 +796,8 @@ impl Greeter {
             self.clock.subscription().map(Message::Clock),
             self.battery.subscription().map(Message::Battery),
             warmup,
+            fade,
+            wait,
             self.reveal.subscription().map(Message::Reveal),
             input.map(Message::Reveal),
             self.keyboard.subscription().map(Message::Keyboard),
@@ -790,7 +855,17 @@ enum Message {
     /// `wallpaper::load_task`'s future resolved, off the UI thread. `None`
     /// means "nothing configured" or "failed to decode".
     WallpaperLoaded(Option<image::Handle>),
-    /// A post-load warm-up tick (see [`WALLPAPER_WARMUP_FRAMES`]). Carries
+    /// `user_wallpaper::load_steps` has ended, for the user with this uid.
+    UserWallpaperLoaded(u32, user_wallpaper::Loaded),
+    /// The same load takes too long, and still runs.
+    UserWallpaperOverdue(u32),
+    /// Time has passed while the selected user's picture was not there yet.
+    WallpaperAwaited,
+    /// The picture with this id has reached the graphics card.
+    WallpaperUploaded(iced::advanced::image::Id),
+    /// One redraw of a fade.
+    WallpaperFaded,
+    /// A post-load warm-up tick (see [`WALLPAPER_WARMUP_INTERVAL`]). Carries
     /// nothing — arriving is its whole job.
     WallpaperWarmed,
     /// `GreetdBackend::connect`'s `Task` resolved. `Ok`'s `Arc<dyn Backend>`
@@ -827,6 +902,14 @@ impl std::fmt::Debug for Message {
                 "WallpaperLoaded({})",
                 if handle.is_some() { "Some(..)" } else { "None" }
             ),
+            Message::UserWallpaperLoaded(uid, loaded) => {
+                let loaded = loaded.as_ref().map(|_| "..");
+                write!(f, "UserWallpaperLoaded({uid}, {loaded:?})")
+            }
+            Message::UserWallpaperOverdue(uid) => write!(f, "UserWallpaperOverdue({uid})"),
+            Message::WallpaperAwaited => f.write_str("WallpaperAwaited"),
+            Message::WallpaperUploaded(_) => f.write_str("WallpaperUploaded(..)"),
+            Message::WallpaperFaded => f.write_str("WallpaperFaded"),
             Message::WallpaperWarmed => f.write_str("WallpaperWarmed"),
             Message::BackendConnected(Ok(_)) => f.write_str("BackendConnected(Ok(..))"),
             Message::BackendConnected(Err(err)) => write!(f, "BackendConnected(Err({err:?}))"),

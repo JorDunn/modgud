@@ -63,13 +63,13 @@
 //! # Boot-time cost and the warm-up ticks
 //!
 //! The decode (disk read + image codec + an RGBA copy, or a cache-hit file
-//! read) happens off the UI thread — [`load_task`] hands it to
-//! `spawn_blocking` — so it never blocks `Greeter::boot` itself. But per the
+//! read) happens off the UI thread — [`load_task`] gives it a thread of its
+//! own — so it never blocks `Greeter::boot` itself. But per the
 //! `Handle::from_rgba` note above, the GPU upload for a large buffer is still
 //! asynchronous, and this crate's window only redraws on an explicit wake.
 //! `main.rs` arms a short burst of sub-second redraw ticks after
 //! `Message::WallpaperLoaded` delivers a handle (ported from the lockscreen's
-//! later fix, `WALLPAPER_WARMUP_FRAMES`/ `WALLPAPER_WARMUP_INTERVAL`) so the
+//! later fix, `WALLPAPER_WARMUP_INTERVAL` and `backdrop.rs`) so the
 //! uploaded texture reaches the screen within about a second of the decode
 //! finishing, rather than waiting for the clock's next minute tick.
 use std::future::Future;
@@ -94,7 +94,7 @@ const CACHE_HEADER_LEN: usize = 24;
 /// crops/scales at render time anyway, so pixels beyond ~4K density never
 /// reach the screen — downscaling once at cache-build time shrinks the cache
 /// file, the boot-time read, and every subsequent GPU upload.
-const MAX_DIMENSION: u32 = 3840;
+pub const MAX_DIMENSION: u32 = 3840;
 
 /// The cache file's fixed name under `state_dir`.
 const CACHE_FILE_NAME: &str = "wallpaper.rgba";
@@ -266,34 +266,41 @@ fn scale_to_cap(image: DynamicImage, cap: u32) -> DynamicImage {
 }
 
 /// Runs [`load`] off the UI thread, for `main.rs`'s `Greeter::boot` to hand
-/// to `iced::Task::perform`. Dispatch pattern copied from the lockscreen's
-/// `wallpaper::load_task` (see that function's doc comment for the full
-/// reasoning): prefer `tokio::runtime::Handle::spawn_blocking` when this
-/// future is polled inside a tokio runtime (always true in practice —
-/// `iced` is built with its own `tokio` feature), falling back to a plain
-/// OS thread plus a oneshot channel so a missing runtime degrades to "the
-/// wallpaper takes a beat longer" rather than a panic. Never
-/// security-relevant — the worst outcome of every failure path here is
-/// still just the plain background — but the crate's no-panic-on-a-runtime-path
-/// rule applies uniformly regardless of stakes.
+/// to `iced::Task::perform`.
 pub fn load_task(
     path: PathBuf,
     state_dir: PathBuf,
     named_by_config: bool,
 ) -> Pin<Box<dyn Future<Output = Option<Handle>> + Send>> {
     Box::pin(async move {
-        let work = move || load(&path, &state_dir, named_by_config);
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => handle.spawn_blocking(work).await.unwrap_or(None),
-            Err(_) => {
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(work());
-                });
-                rx.await.unwrap_or(None)
-            }
-        }
+        on_a_thread("wallpaper", move || {
+            load(&path, &state_dir, named_by_config)
+        })
+        .await
+        .flatten()
     })
+}
+
+/// Runs `work` on a thread of its own and waits for the answer without
+/// blocking. `None` when there is no answer: the thread could not start, or
+/// `work` panicked.
+///
+/// Not tokio's `spawn_blocking`: when the greeter exits, the runtime waits for
+/// every such job to finish, so a large image would hold up the start of the
+/// user's session. A plain thread simply ends with the process.
+pub async fn on_a_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            // An error means that nobody waits any more.
+            let _ = answer.send(work());
+        })
+        .ok()?;
+    answered.await.ok()
 }
 
 #[cfg(test)]
@@ -476,6 +483,34 @@ mod tests {
         let small = DynamicImage::ImageRgba8(image::RgbaImage::new(30, 20));
         let scaled = scale_to_cap(small, 50);
         assert_eq!((scaled.width(), scaled.height()), (30, 20));
+    }
+
+    /// A runtime waits for its own blocking jobs when it is dropped, and the
+    /// greeter drops iced's when it hands over to the session.
+    #[test]
+    fn a_slow_image_does_not_hold_up_the_exit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let work = on_a_thread("test", move || held.recv());
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = work => panic!("nothing has released it"),
+                () = tokio::task::yield_now() => {}
+            }
+        });
+
+        // Would never return if the runtime waited.
+        drop(runtime);
+        release.send(()).expect("the thread should still be there");
+    }
+
+    #[tokio::test]
+    async fn work_that_panics_gives_no_answer() {
+        let answer = on_a_thread("test", || -> u8 { panic!("on purpose") }).await;
+        assert_eq!(answer, None);
     }
 
     /// End-to-end: loading the same wallpaper twice writes then reads the

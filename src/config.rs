@@ -37,6 +37,7 @@
 //! hide-users = ["gdm", "sddm"]
 //! failure-delay = 2
 //! state-dir = "/var/lib/midgard-greeter"
+//! user-wallpaper-dir = "/var/lib/midgard-wallpapers"
 //! ```
 //!
 //! Every setting is optional. A missing file, a file with no `[greeter]`, an
@@ -61,6 +62,10 @@
 //!   - `state-dir` — `/var/lib/midgard-greeter`. Where the wallpaper cache
 //!     and `state.toml` live; tmpfiles.d creates it, this crate never does
 //!     (see `contrib/tmpfiles.d/midgard-greeter.conf`).
+//!   - `user-wallpaper-dir` — `/var/lib/midgard-wallpapers`. Holds one folder
+//!     for each user, with the wallpaper that `user_wallpaper.rs` reads. The
+//!     programs that write there know only the default path, so another one is
+//!     useful mainly for a test.
 //!
 //! Keys this loader does not recognize are ignored silently, the same as
 //! saola-capture: an unknown knob is far more likely a knob from a newer
@@ -108,6 +113,7 @@ const DEFAULT_FAILURE_DELAY_SECS: u64 = 2;
 /// file must not keep a person out for longer.
 pub const MAX_FAILURE_DELAY_SECS: u64 = 60;
 const DEFAULT_STATE_DIR: &str = "/var/lib/midgard-greeter";
+const DEFAULT_USER_WALLPAPER_DIR: &str = "/var/lib/midgard-wallpapers";
 
 /// The whole `[greeter]` table, resolved to typed values — loaded once at boot
 /// (`GreeterConfig::load`, called from `main.rs`'s `Greeter::boot`) and never
@@ -148,6 +154,9 @@ pub struct GreeterConfig {
     /// `state-dir = "path"` — where the wallpaper cache and `state.toml` are
     /// read/written. Never created by this crate (tmpfiles.d's job).
     pub state_dir: PathBuf,
+    /// `user-wallpaper-dir = "path"` — where each user's folder with their
+    /// login wallpaper is. Only read, and never created by this crate.
+    pub user_wallpaper_dir: PathBuf,
 }
 
 impl Default for GreeterConfig {
@@ -161,6 +170,7 @@ impl Default for GreeterConfig {
             hide_users: Vec::new(),
             failure_delay: DEFAULT_FAILURE_DELAY_SECS,
             state_dir: PathBuf::from(DEFAULT_STATE_DIR),
+            user_wallpaper_dir: PathBuf::from(DEFAULT_USER_WALLPAPER_DIR),
         }
     }
 }
@@ -359,6 +369,9 @@ impl From<Table> for GreeterSettings {
                 .unwrap_or(default.hide_users),
             failure_delay: table.read_failure_delay().unwrap_or(default.failure_delay),
             state_dir: table.read_path("state-dir").unwrap_or(default.state_dir),
+            user_wallpaper_dir: table
+                .read_path("user-wallpaper-dir")
+                .unwrap_or(default.user_wallpaper_dir),
         };
         GreeterSettings {
             config,
@@ -486,6 +499,7 @@ mod tests {
             hide-users = ["gdm", "sddm"]
             failure-delay = 5
             state-dir = "/opt/greeter-state"
+            user-wallpaper-dir = "/opt/user-wallpapers"
             "#,
         );
 
@@ -501,6 +515,7 @@ mod tests {
                 hide_users: vec!["gdm".to_string(), "sddm".to_string()],
                 failure_delay: 5,
                 state_dir: PathBuf::from("/opt/greeter-state"),
+                user_wallpaper_dir: PathBuf::from("/opt/user-wallpapers"),
             }
         );
     }
@@ -572,6 +587,7 @@ mod tests {
             "failure-delay = \"soon\"",
             "failure-delay = 1.5",
             "state-dir = false",
+            "user-wallpaper-dir = 7",
         ] {
             assert_costs_only_itself(line);
         }

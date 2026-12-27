@@ -7,6 +7,7 @@ an alias for the command.
 
 The login screen looks like the Midgard lock screen. The login screen shows
 a clock and a date, on the theme's plain background or on your own wallpaper.
+Each user can also share a wallpaper of their own with it.
 Unlike the lock screen, it shows no temperature, as the style guide asks.
 Below the clock and date, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
@@ -148,12 +149,23 @@ sudo ln -sfn modgud /usr/local/bin/midgard-greeter
 # Done.
 ```
 
-This next command creates `/var/lib/midgard-greeter` with the right owner
-and mode.
+This next command creates `/var/lib/midgard-greeter` and
+`/var/lib/midgard-wallpapers` with the right owner and mode.
 
 ```bash
 sudo install -Dm644 contrib/tmpfiles.d/midgard-greeter.conf /usr/lib/tmpfiles.d/midgard-greeter.conf
 sudo systemd-tmpfiles --create
+# Done.
+```
+
+These two files create a folder for each user's login wallpaper when that
+user logs in. See "Each user's own wallpaper" below. If they fail, or if you
+leave them out, every login still works.
+
+```bash
+sudo install -Dm644 contrib/systemd/midgard-wallpaper-folder@.service /etc/systemd/system/midgard-wallpaper-folder@.service
+sudo install -Dm644 contrib/systemd/user@.service.d/midgard-wallpaper.conf /etc/systemd/system/user@.service.d/midgard-wallpaper.conf
+sudo systemctl daemon-reload
 # Done.
 ```
 
@@ -345,6 +357,10 @@ is ready.
 The config key `state-dir` names where Modgud keeps its own state
 file and cached wallpaper. Its default is `/var/lib/midgard-greeter`.
 
+The config key `user-wallpaper-dir` names the folder that holds each user's
+own wallpaper. Its default is `/var/lib/midgard-wallpapers`. The programs that
+write there know only the default, so change this key only for a test.
+
 A bad file, or one bad setting inside a good file, never stops
 Modgud from starting. Each message below is one line in Modgud's log.
 
@@ -387,6 +403,51 @@ and each lock.
 Put your image file's path in `wallpaper`, in the `[greeter]` table of
 `config.toml`. Put that same file's path in the matching setting, in the lock
 screen's own config.
+
+### Each user's own wallpaper
+
+The login screen can show the wallpaper of the selected user. When it starts,
+that is the user who logged in last. When you select another user, the new
+image fades in.
+
+Modgud cannot read a home folder, so a program in the user's session puts a
+copy at `/var/lib/midgard-wallpapers/<user id>/wallpaper`. The user's folder
+there appears at their first login after you install Modgud. You can also
+copy an image by hand, as yourself and without `sudo`:
+
+```bash
+cd /var/lib/midgard-wallpapers/$(id -u)
+cp <your-wallpaper-file> .new && chmod 640 .new && mv .new wallpaper
+# Done.
+```
+
+Delete the file to stop.
+
+The image is a JPEG, PNG or WebP file of at most 16 MiB, and at most 7680
+pixels on each side. A few very large files are refused because decoding them
+would take too much memory, for example a progressive CMYK photo of 7680 x 7680.
+Modgud ignores orientation tags and color profiles. A photo from a phone can
+show sideways, and an image with a special color profile can look different. If
+so, turn or convert it in an image editor first and save it that way.
+If there is no file, or Modgud cannot use it, you see the image that the config
+names, or else the plain background.
+
+Know this before you use it:
+
+- Anyone who can see the login screen can see the image, without a password.
+  Other users of the machine cannot open the file itself.
+- With `show-user-list = false`, Modgud shows no user's image.
+- A user can fill the disk through their own folder. Modgud sets no limit.
+- If you delete an account, delete its folder too. Otherwise the next account
+  with the same user ID gets the old image.
+
+Modgud writes one line to its log when it does not use a file. The niri config
+in `contrib/` throws that log away. To keep it, change `modgud` to
+`modgud 2>&1 | systemd-cat -t modgud` in `/etc/greetd/niri-greeter.kdl`. Then
+read it with `journalctl -t modgud`.
+
+`docs/ARCHITECTURE.md`, "Login wallpapers", has every rule for a program that
+writes this file.
 
 ## Docs
 
