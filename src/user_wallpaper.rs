@@ -35,13 +35,12 @@
 //! could show an old image, and one file for every user would need a limit of
 //! its own. Every load reads the file again.
 
-use std::future::Future;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::time::Duration;
 
+use iced::futures::{SinkExt, Stream};
 use iced::widget::image::Handle;
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
@@ -64,9 +63,12 @@ const MAX_SIDE: u32 = 7680;
 /// count, but [`MAX_SIDE`] limits that.
 const MAX_DECODER_BYTES: u64 = 256 * 1024 * 1024;
 
-/// How long one load may take. Only the wait ends then: a thread cannot be
-/// stopped, but nothing waits for it any more.
+/// How long one load may take. A thread cannot be stopped, so nothing ends
+/// then: the load is only reported as overdue.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// The name of the thread that loads.
+const THREAD: &str = "user-wallpaper";
 
 /// The longest reason that goes to the log. Some of it comes from a decoder,
 /// which may quote the file.
@@ -82,19 +84,53 @@ pub fn load(dir: &Path, uid: u32) -> Loaded {
     decode(&bytes)
 }
 
-/// [`load`] on a thread of its own, with a time limit.
-pub fn load_task(dir: PathBuf, uid: u32) -> Pin<Box<dyn Future<Output = Loaded> + Send>> {
-    Box::pin(within(TIME_LIMIT, move || load(&dir, uid)))
+/// What a load on its own thread reports.
+pub enum Progress {
+    /// The load has run for [`TIME_LIMIT`], and still runs. Comes at most once.
+    Overdue,
+    /// The thread has ended. Always the last one, and the only sign that the
+    /// memory of the load is free again.
+    Ended(Loaded),
 }
 
-/// Runs `work` on a thread of its own, and stops waiting for it after `limit`.
-async fn within(limit: Duration, work: impl FnOnce() -> Loaded + Send + 'static) -> Loaded {
-    match tokio::time::timeout(limit, on_a_thread(work)).await {
-        Ok(Some(loaded)) => loaded,
-        // The thread ended without an answer: a decoder panicked.
-        Ok(None) => Err("reading it failed".to_string()),
-        Err(_) => Err("reading it took too long".to_string()),
-    }
+/// [`load`] on a thread of its own.
+pub fn load_steps(dir: PathBuf, uid: u32) -> impl Stream<Item = Progress> {
+    steps(TIME_LIMIT, move || load(&dir, uid))
+}
+
+/// Runs `work` on a thread of its own, and reports when it is overdue and when
+/// it has ended.
+fn steps(
+    limit: Duration,
+    work: impl FnOnce() -> Loaded + Send + 'static,
+) -> impl Stream<Item = Progress> {
+    iced::stream::channel(1, async move |mut reports| {
+        // Pinned, so that the time limit can borrow it and give it back.
+        let mut work = std::pin::pin!(on_a_thread(THREAD, work));
+        let answer = match tokio::time::timeout(limit, &mut work).await {
+            Ok(answer) => answer,
+            Err(_) => {
+                // An error means that the greeter is closing.
+                let _ = reports.send(Progress::Overdue).await;
+                work.await
+            }
+        };
+        // No answer: a decoder panicked.
+        let loaded = answer.unwrap_or_else(|| Err("reading it failed".to_string()));
+        let _ = reports.send(Progress::Ended(loaded)).await;
+    })
+}
+
+/// Keeps a panic in [`load`] out of the log. A user's file may be able to make a
+/// decoder panic, and the log has its own line about the file then. Every other
+/// panic is reported as before.
+pub fn silence_decoder_panics() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if std::thread::current().name() != Some(THREAD) {
+            report(panic);
+        }
+    }));
 }
 
 /// Opens the user's file, if it is one that may be read. See the module doc
@@ -259,6 +295,7 @@ pub mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use iced::futures::StreamExt;
     use image::{Rgb, RgbImage};
     use std::io::Cursor;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -600,28 +637,73 @@ pub mod tests {
         assert_eq!(reason.chars().count(), MAX_REASON_CHARS);
     }
 
+    async fn reports(steps: impl Stream<Item = Progress>) -> Vec<Progress> {
+        steps.collect().await
+    }
+
+    /// Overdue comes while the thread still runs, and the end only after it.
     #[tokio::test]
-    async fn a_load_that_hangs_or_panics_gives_a_reason() {
+    async fn an_overdue_load_ends_only_when_its_thread_has_ended() {
         let (release, held) = std::sync::mpsc::channel::<()>();
         let hangs = move || {
             let _ = held.recv();
-            Err("too late".to_string())
+            Err("done".to_string())
         };
-        let reason = within(Duration::from_millis(20), hangs).await.unwrap_err();
-        assert_eq!(reason, "reading it took too long");
-        drop(release);
-
-        let panics = || -> Loaded { panic!("on purpose") };
-        let reason = within(TIME_LIMIT, panics).await.unwrap_err();
-        assert_eq!(reason, "reading it failed");
+        let mut steps = std::pin::pin!(steps(Duration::from_millis(20), hangs));
+        assert!(matches!(steps.next().await, Some(Progress::Overdue)));
+        let early = tokio::time::timeout(Duration::from_millis(50), steps.next()).await;
+        assert!(early.is_err(), "the thread still runs");
+        release.send(()).unwrap();
+        let Some(Progress::Ended(Err(reason))) = steps.next().await else {
+            panic!("the thread has ended");
+        };
+        assert_eq!(reason, "done");
+        assert!(steps.next().await.is_none());
     }
 
     #[tokio::test]
-    async fn the_task_gives_what_the_load_gives() {
+    async fn a_load_that_panics_gives_a_reason() {
+        let panics = || -> Loaded { panic!("on purpose") };
+        let reports = reports(steps(TIME_LIMIT, panics)).await;
+        let [Progress::Ended(Err(reason))] = reports.as_slice() else {
+            panic!("one report was expected");
+        };
+        assert_eq!(reason, "reading it failed");
+    }
+
+    #[test]
+    #[ignore = "changes the whole process; the test below starts it"]
+    fn panic_twice() {
+        silence_decoder_panics();
+        for (name, words) in [(THREAD, "in a decoder"), ("other", "somewhere else")] {
+            let thread = std::thread::Builder::new().name(name.to_string());
+            let panics = thread.spawn(move || panic!("{words}")).unwrap();
+            assert!(panics.join().is_err());
+        }
+    }
+
+    #[test]
+    fn only_a_panic_in_a_decoder_stays_out_of_the_log() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("user_wallpaper::tests::panic_twice")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert!(log.contains("somewhere else"), "{log}");
+        assert!(!log.contains("in a decoder"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn the_steps_end_with_what_the_load_gives() {
         let shared = Shared::new();
-        assert!(load_task(shared.dir.clone(), shared.uid).await.is_err());
         shared.write(encoded(3, 2, ImageFormat::Png));
-        let loaded = load_task(shared.dir.clone(), shared.uid).await;
+        let mut reports = reports(load_steps(shared.dir.clone(), shared.uid)).await;
+        assert_eq!(reports.len(), 1);
+        let Some(Progress::Ended(loaded)) = reports.pop() else {
+            panic!("the load was quick");
+        };
         assert_eq!(size(loaded), (3, 2));
     }
 }

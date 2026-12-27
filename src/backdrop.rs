@@ -13,6 +13,16 @@
 //! Everybody selected in between is skipped. This is also why a load that ends
 //! late cannot replace a newer picture.
 //!
+//! A load is a thread, and a thread cannot be stopped. One that takes too long
+//! ([`Backdrop::overdue`]) is given up, but it keeps its place until it has
+//! really ended: a second one next to it would take its memory on top. Nobody
+//! else's picture is loaded until then, and that user's not again.
+//!
+//! While a load is on its way, the picture of the last user stays for a moment,
+//! so that quick loads fade from one picture to the next. After [`PATIENCE`]
+//! the machine's image comes in between. Without it, one user's picture could
+//! stay behind the name of another.
+//!
 //! # Layers
 //!
 //! The pictures are a pile. A new one goes on top and fades in, and once it is
@@ -30,7 +40,7 @@
 //! it a length of 0, and the new picture is there at once.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::advanced::image::{Handle, Id};
 use iced::widget::{container, image, Space, Stack};
@@ -52,12 +62,17 @@ const WARMUP_FRAMES: u8 = 10;
 /// over it. If more come within one fade, the lowest goes early.
 const MAX_LAYERS: usize = 3;
 
+/// How long the picture of the last user may stay when the next one is not
+/// there yet.
+const PATIENCE: Duration = Duration::from_millis(500);
+
 /// Something for `main.rs` to do.
 #[derive(Debug, PartialEq)]
 #[must_use]
 pub enum Errand {
     None,
-    /// Load the wallpaper of this user, then call [`Backdrop::loaded`].
+    /// Load the wallpaper of this user, then call [`Backdrop::loaded`]. If that
+    /// takes too long, call [`Backdrop::overdue`] first.
     Load(u32),
     /// Get this picture to the graphics card, then call
     /// [`Backdrop::uploaded`].
@@ -69,7 +84,9 @@ pub struct Backdrop {
     machine: Option<Handle>,
     /// Whose wallpaper should show. `None` is the machine's own.
     wanted: Option<u32>,
-    /// Whose wallpaper is being loaded.
+    /// When that was last changed.
+    wanted_since: Instant,
+    /// Whose wallpaper is being loaded. Only the end of the load clears it.
     loading: Option<u32>,
     /// From the bottom to the top. The first one is always there and always
     /// drawn in full.
@@ -80,6 +97,9 @@ pub struct Backdrop {
     warmup: u8,
     /// The users whose file was refused, so that the log says so once.
     refused: BTreeSet<u32>,
+    /// The users whose file took too long. It is not tried again, because the
+    /// next user would have to wait for it.
+    given_up: BTreeSet<u32>,
 }
 
 struct Layer {
@@ -99,6 +119,7 @@ impl Backdrop {
         Backdrop {
             machine: None,
             wanted: None,
+            wanted_since: now,
             loading: None,
             layers: vec![Layer {
                 owner: None,
@@ -108,6 +129,7 @@ impl Backdrop {
             now,
             warmup: 0,
             refused: BTreeSet::new(),
+            given_up: BTreeSet::new(),
         }
     }
 
@@ -131,6 +153,7 @@ impl Backdrop {
             return Errand::None;
         }
         self.wanted = wanted;
+        self.wanted_since = now;
         // Not seen yet, and not wanted any more.
         self.layers.retain(|layer| layer.since.is_some());
         self.pursue(t, now)
@@ -140,17 +163,49 @@ impl Backdrop {
     pub fn loaded(&mut self, uid: u32, loaded: Loaded, t: &Theme, now: Instant) -> Errand {
         self.loading = None;
         if let Err(reason) = &loaded {
-            if self.refused.insert(uid) {
-                eprintln!(
-                    "modgud: the login wallpaper of user {uid} is not used: {reason} — showing \
-                     the machine's own"
-                );
-            }
+            self.refuse(uid, reason);
         }
         if self.wanted == Some(uid) && self.top_owner() != Some(uid) {
             self.show(Some(uid), loaded.ok(), t, now)
         } else {
             self.pursue(t, now)
+        }
+    }
+
+    /// The load for this user takes too long. It still runs, and
+    /// [`Backdrop::loaded`] follows if it ever ends.
+    pub fn overdue(&mut self, uid: u32, t: &Theme, now: Instant) -> Errand {
+        if self.loading != Some(uid) {
+            return Errand::None;
+        }
+        self.given_up.insert(uid);
+        self.refuse(uid, "reading it takes too long");
+        self.pursue(t, now)
+    }
+
+    /// Time has passed while [`Backdrop::is_waiting`] was true.
+    pub fn waited(&mut self, t: &Theme, now: Instant) -> Errand {
+        let patient = now.saturating_duration_since(self.wanted_since) < PATIENCE;
+        if patient || !self.is_waiting() {
+            return Errand::None;
+        }
+        self.show(None, None, t, now)
+    }
+
+    /// Whether a user's picture is on the screen, and it is not the one of the
+    /// selected user.
+    pub fn is_waiting(&self) -> bool {
+        let top = self.layers.last();
+        self.top_owner() != self.wanted && top.is_some_and(|top| top.picture.is_some())
+    }
+
+    /// Says once in the log why a user's file is not used.
+    fn refuse(&mut self, uid: u32, reason: &str) {
+        if self.refused.insert(uid) {
+            eprintln!(
+                "modgud: the login wallpaper of user {uid} is not used: {reason} — showing the \
+                 machine's own"
+            );
         }
     }
 
@@ -198,6 +253,7 @@ impl Backdrop {
         }
         match self.wanted {
             None => self.show(None, None, t, now),
+            Some(uid) if self.given_up.contains(&uid) => self.show(Some(uid), None, t, now),
             // `loaded` comes back here when the load that runs has ended.
             Some(_) if self.loading.is_some() => Errand::None,
             Some(uid) => {
@@ -319,7 +375,6 @@ mod tests {
 
     use super::*;
     use midgard::theme::Mode;
-    use std::time::Duration;
 
     const ADA: u32 = 1000;
     const BOB: u32 = 1001;
@@ -353,6 +408,15 @@ mod tests {
 
         fn loaded(&mut self, uid: u32, loaded: Loaded) -> Errand {
             self.backdrop.loaded(uid, loaded, &self.t, self.now)
+        }
+
+        fn overdue(&mut self, uid: u32) -> Errand {
+            self.backdrop.overdue(uid, &self.t, self.now)
+        }
+
+        fn waited(&mut self, time: Duration) -> Errand {
+            self.now += time;
+            self.backdrop.waited(&self.t, self.now)
         }
 
         fn upload(&mut self, errand: Errand) {
@@ -532,6 +596,69 @@ mod tests {
             stage.upload(errand);
             assert!(stage.seen().len() <= MAX_LAYERS);
         }
+    }
+
+    /// A thread cannot be stopped, so the next load waits until it has ended.
+    #[test]
+    fn a_load_that_takes_too_long_keeps_its_place_until_it_has_ended() {
+        let mut stage = Stage::new();
+        let (machine, slow, bob) = (picture(9), picture(1), picture(2));
+        stage.backdrop.machine_loaded(Some(machine.clone()));
+        let _ = stage.select(Selected::User(ADA));
+        let _ = stage.overdue(ADA);
+        assert_eq!(stage.select(Selected::User(BOB)), Errand::None);
+        assert_eq!(stage.select(Selected::User(EVE)), Errand::None);
+        assert_eq!(stage.select(Selected::User(BOB)), Errand::None);
+        assert_eq!(stage.seen(), [(Some(machine.id()), 1.0)]);
+
+        // Ada again: the machine's image, and her own not even when it comes.
+        // Then Bob, whose load can start when hers has ended.
+        assert_eq!(stage.select(Selected::User(ADA)), Errand::None);
+        assert_eq!(stage.seen(), [(Some(machine.id()), 1.0)]);
+        assert_eq!(stage.select(Selected::User(BOB)), Errand::None);
+        assert_eq!(stage.loaded(ADA, Ok(slow)), Errand::Load(BOB));
+        let errand = stage.loaded(BOB, Ok(bob.clone()));
+        stage.upload(errand);
+        stage.wait(stage.fade());
+        assert_eq!(stage.seen(), [(Some(bob.id()), 1.0)]);
+        // And Ada's is not tried again, so that it cannot block everybody.
+        let errand = stage.select(Selected::User(ADA));
+        assert_eq!(errand, Errand::Upload(machine));
+    }
+
+    #[test]
+    fn a_picture_that_comes_too_late_is_not_shown() {
+        let mut stage = Stage::new();
+        let _ = stage.select(Selected::User(ADA));
+        assert_eq!(stage.overdue(ADA), Errand::None);
+        assert_eq!(stage.loaded(ADA, Ok(picture(1))), Errand::None);
+        assert_eq!(stage.seen(), [(None, 1.0)]);
+    }
+
+    /// Ada's picture must not stay behind Bob's name.
+    #[test]
+    fn a_wait_for_the_next_picture_shows_the_machines_image() {
+        let mut stage = Stage::new();
+        let (machine, ada, bob) = (picture(9), picture(1), picture(2));
+        stage.backdrop.machine_loaded(Some(machine.clone()));
+        stage.settle_on(ADA, &ada);
+        assert!(!stage.backdrop.is_waiting());
+
+        let _ = stage.select(Selected::User(BOB));
+        assert!(stage.backdrop.is_waiting());
+        assert_eq!(stage.waited(PATIENCE / 2), Errand::None);
+        assert_eq!(stage.seen(), [(Some(ada.id()), 1.0)]);
+        let errand = stage.waited(PATIENCE / 2);
+        assert_eq!(errand, Errand::Upload(machine.clone()));
+        assert!(!stage.backdrop.is_waiting(), "it would never end");
+        stage.upload(errand);
+        stage.wait(stage.fade());
+        assert_eq!(stage.seen(), [(Some(machine.id()), 1.0)]);
+
+        let errand = stage.loaded(BOB, Ok(bob.clone()));
+        stage.upload(errand);
+        stage.wait(stage.fade());
+        assert_eq!(stage.seen(), [(Some(bob.id()), 1.0)]);
     }
 
     // ---- The fallback ----------------------------------------------------

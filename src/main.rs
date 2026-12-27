@@ -143,6 +143,7 @@ use modules::clock::Clock;
 use modules::keyboard::Keyboard;
 use modules::reveal::{Effect, RequestId, Reveal};
 use modules::users::Roster;
+use user_wallpaper::Progress;
 
 mod backdrop;
 mod backend;
@@ -198,6 +199,7 @@ const WALLPAPER_WARMUP_INTERVAL: Duration = Duration::from_millis(100);
 static HANDED_OFF: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
+    user_wallpaper::silence_decoder_panics();
     let result = iced::application(Greeter::boot, Greeter::update, Greeter::view)
         .theme(Greeter::theme)
         .subscription(Greeter::subscription)
@@ -411,6 +413,16 @@ impl Greeter {
                 self.run(errand)
             }
 
+            Message::UserWallpaperOverdue(uid) => {
+                let errand = self.backdrop.overdue(uid, &self.theme, Instant::now());
+                self.run(errand)
+            }
+
+            Message::WallpaperAwaited => {
+                let errand = self.backdrop.waited(&self.theme, Instant::now());
+                self.run(errand)
+            }
+
             Message::WallpaperUploaded(id) => {
                 self.backdrop.uploaded(id, &self.theme, Instant::now());
                 Task::none()
@@ -484,9 +496,12 @@ impl Greeter {
     fn run(&self, errand: Errand) -> Task<Message> {
         match errand {
             Errand::None => Task::none(),
-            Errand::Load(uid) => Task::perform(
-                user_wallpaper::load_task(self.config.user_wallpaper_dir.clone(), uid),
-                move |loaded| Message::UserWallpaperLoaded(uid, loaded),
+            Errand::Load(uid) => Task::run(
+                user_wallpaper::load_steps(self.config.user_wallpaper_dir.clone(), uid),
+                move |progress| match progress {
+                    Progress::Overdue => Message::UserWallpaperOverdue(uid),
+                    Progress::Ended(loaded) => Message::UserWallpaperLoaded(uid, loaded),
+                },
             ),
             Errand::Upload(picture) => {
                 let id = picture.id();
@@ -741,6 +756,8 @@ impl Greeter {
     ///    the content #5 throws away.
     /// 8. The redraws of a fade from one wallpaper to the next, at the pace
     ///    the theme library sets for every animation, and only during one.
+    /// 9. A look at the clock while one user's wallpaper is behind another
+    ///    user's name, so that the machine's own can take its place.
     fn subscription(&self) -> iced::Subscription<Message> {
         let fade = if self.backdrop.is_fading() {
             iced::time::every(Duration::from_millis(BEHAVIOUR.frame.into()))
@@ -750,6 +767,11 @@ impl Greeter {
         };
         let warmup = if self.backdrop.is_warming() {
             iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperWarmed)
+        } else {
+            iced::Subscription::none()
+        };
+        let wait = if self.backdrop.is_waiting() {
+            iced::time::every(WALLPAPER_WARMUP_INTERVAL).map(|_instant| Message::WallpaperAwaited)
         } else {
             iced::Subscription::none()
         };
@@ -771,6 +793,7 @@ impl Greeter {
             self.battery.subscription().map(Message::Battery),
             warmup,
             fade,
+            wait,
             self.reveal.subscription().map(Message::Reveal),
             input.map(Message::Reveal),
             self.keyboard.subscription().map(Message::Keyboard),
@@ -828,9 +851,12 @@ enum Message {
     /// `wallpaper::load_task`'s future resolved, off the UI thread. `None`
     /// means "nothing configured" or "failed to decode".
     WallpaperLoaded(Option<image::Handle>),
-    /// `user_wallpaper::load_task`'s future resolved, for the user with this
-    /// uid.
+    /// `user_wallpaper::load_steps` has ended, for the user with this uid.
     UserWallpaperLoaded(u32, user_wallpaper::Loaded),
+    /// The same load takes too long, and still runs.
+    UserWallpaperOverdue(u32),
+    /// Time has passed while the selected user's picture was not there yet.
+    WallpaperAwaited,
     /// The picture with this id has reached the graphics card.
     WallpaperUploaded(iced::advanced::image::Id),
     /// One redraw of a fade.
@@ -876,6 +902,8 @@ impl std::fmt::Debug for Message {
                 let loaded = loaded.as_ref().map(|_| "..");
                 write!(f, "UserWallpaperLoaded({uid}, {loaded:?})")
             }
+            Message::UserWallpaperOverdue(uid) => write!(f, "UserWallpaperOverdue({uid})"),
+            Message::WallpaperAwaited => f.write_str("WallpaperAwaited"),
             Message::WallpaperUploaded(_) => f.write_str("WallpaperUploaded(..)"),
             Message::WallpaperFaded => f.write_str("WallpaperFaded"),
             Message::WallpaperWarmed => f.write_str("WallpaperWarmed"),

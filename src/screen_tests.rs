@@ -409,7 +409,7 @@ async fn the_background_follows_the_selected_user() {
 
     // The first of the two is preselected, so the picture shows at rest.
     let _ = greeter.update(crate::Message::UsersLoaded(users));
-    let red = after_the_load(&mut greeter, shared.uid, &shared).await;
+    let red = after_the_load(&mut greeter, shared.uid, &shared);
     assert!(background(&mut renderer, &greeter) == plain, "too early");
     let half = greeter.theme.motion.wake.duration / 2;
     let later = |ms: u32| Instant::now() + Duration::from_millis(ms.into());
@@ -436,12 +436,8 @@ async fn the_background_follows_the_selected_user() {
 }
 
 /// Hands the greeter the picture it asked for, and returns the picture's id.
-async fn after_the_load(
-    greeter: &mut Greeter,
-    uid: u32,
-    shared: &Shared,
-) -> iced::advanced::image::Id {
-    let loaded = user_wallpaper::load_task(shared.dir.clone(), uid).await;
+fn after_the_load(greeter: &mut Greeter, uid: u32, shared: &Shared) -> iced::advanced::image::Id {
+    let loaded = user_wallpaper::load(&shared.dir, uid);
     let id = loaded.as_ref().unwrap().id();
     let _ = greeter.update(crate::Message::UserWallpaperLoaded(uid, loaded));
     id

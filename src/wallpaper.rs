@@ -273,9 +273,11 @@ pub fn load_task(
     named_by_config: bool,
 ) -> Pin<Box<dyn Future<Output = Option<Handle>> + Send>> {
     Box::pin(async move {
-        on_a_thread(move || load(&path, &state_dir, named_by_config))
-            .await
-            .flatten()
+        on_a_thread("wallpaper", move || {
+            load(&path, &state_dir, named_by_config)
+        })
+        .await
+        .flatten()
     })
 }
 
@@ -287,11 +289,12 @@ pub fn load_task(
 /// every such job to finish, so a large image would hold up the start of the
 /// user's session. A plain thread simply ends with the process.
 pub async fn on_a_thread<T: Send + 'static>(
+    name: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (answer, answered) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("wallpaper".to_string())
+        .name(name.to_string())
         .spawn(move || {
             // An error means that nobody waits any more.
             let _ = answer.send(work());
@@ -490,7 +493,7 @@ mod tests {
             .build()
             .unwrap();
         let (release, held) = std::sync::mpsc::channel::<()>();
-        let work = on_a_thread(move || held.recv());
+        let work = on_a_thread("test", move || held.recv());
         runtime.block_on(async {
             tokio::select! {
                 biased;
@@ -506,7 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn work_that_panics_gives_no_answer() {
-        let answer = on_a_thread(|| -> u8 { panic!("on purpose") }).await;
+        let answer = on_a_thread("test", || -> u8 { panic!("on purpose") }).await;
         assert_eq!(answer, None);
     }
 
