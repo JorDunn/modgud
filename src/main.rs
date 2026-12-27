@@ -736,7 +736,7 @@ impl Greeter {
         layers.into()
     }
 
-    /// Eight things:
+    /// Nine things:
     ///
     /// 1. The clock's minute-aligned tick — a greeter always shows the
     ///    time.
