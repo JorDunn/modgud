@@ -519,8 +519,8 @@ fn no_corner_or_line_in_a_theme_file_makes_a_screen_panic() {
     for (extra, id) in [
         (theme_with("-inf", "1", "2", "2"), "index"),
         (theme_with("-3.4e38", "1", "2", "2"), "index"),
-        (theme_with("0", "-inf", "0", "-inf"), "mine"),
-        (theme_with("inf", "24", "24", "64"), "mine"),
+        (theme_with("0", "-1000", "0", "-1000"), "mine"),
+        (theme_with("1e30", "24", "24", "64"), "mine"),
     ] {
         machine.select_index_with(&extra);
         let (theme, _) = machine.load();

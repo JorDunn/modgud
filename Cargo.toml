@@ -17,11 +17,11 @@ license = "MIT OR Apache-2.0"
 # The `live` feature stays off. It follows the user's theme while the app
 # runs and can write the system color scheme; the greeter has no user session
 # to follow.
-libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+libmidgard = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0" }
 # Finds and parses the machine's `midgard/config.toml`, and gives us the
 # `[greeter]` table in it (`src/config.rs`). Its `watch` and `state` features
 # stay off: the settings are read once, and `state.toml` is our own.
-midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.4.1", version = "2.4.1" }
+midgard-config = { git = "https://github.com/JorDunn/libmidgard", tag = "libmidgard-v2.6.0", version = "2.6.0" }
 # Only for its `Deserialize` trait, through which `midgard-config` fills in our
 # settings type. The impl is written by hand, so the `derive` feature is not
 # asked for.

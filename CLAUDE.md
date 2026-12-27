@@ -14,9 +14,9 @@ The crate, command and package are `modgud`; the package also installs
 `midgard-greeter` as an alias for the command.
 
 The design source of truth is libmidgard's
-[Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/MIDGARD-STYLE-GUIDE.md)
+[Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md)
 at the pinned tag, and the "Greeter" row of its §7 especially, with
-[TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/TOUCH.md)
+[TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/TOUCH.md)
 for touch. This repo keeps no copy. When the pin moves, move
 every link to the tag: the ones here, in `README.md` and in `docs/ARCHITECTURE.md`.
 
@@ -167,7 +167,7 @@ When you use one:
   crate in this tree spins up a second `Runtime`. Tests use `#[tokio::test]`.
 - Zero hardcoded colors or sizes. Every value comes from the resolved
   `midgard::Theme` and every widget style from `midgard::style` helpers, pinned at
-  `libmidgard-v2.4.1`. If a needed style doesn't exist, add it to libmidgard (its
+  `libmidgard-v2.6.0`. If a needed style doesn't exist, add it to libmidgard (its
   own `CLAUDE.md` governs that repo) — don't restyle locally.
 - Jordan is newer to Rust: comment the non-obvious (async ownership, the greetd
   conversation's framing, the reveal machine's effect plumbing) as teaching notes;

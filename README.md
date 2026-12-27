@@ -451,10 +451,10 @@ writes this file.
 
 ## Docs
 
-The [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/MIDGARD-STYLE-GUIDE.md)
+The [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md)
 is the source for every color, size, and layout rule Modgud follows. The
 "Greeter" row of section 7, "Surface inventory", covers this screen. Its
-companion, [TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.4.1/design/TOUCH.md),
+companion, [TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/TOUCH.md),
 covers touch. Both links point at the libmidgard release Modgud builds
 against.
 
