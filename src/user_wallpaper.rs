@@ -179,11 +179,11 @@ fn open(dir: &Path, uid: u32) -> Result<std::fs::File, String> {
         return Err(too_large());
     }
 
-    reopen(&found)
+    reopen(&found).map_err(reason)
 }
 
 /// Opens for reading the very file that `found`, an `O_PATH` handle, names.
-pub fn reopen(found: &impl AsRawFd) -> Result<std::fs::File, String> {
+pub fn reopen(found: &impl AsRawFd) -> rustix::io::Result<std::fs::File> {
     // The entry in `/proc` leads to the very file that `found` names, whatever
     // is at its path by now. `NONBLOCK` is for a file lease: its owner can use
     // one to make an ordinary open wait.
@@ -191,8 +191,7 @@ pub fn reopen(found: &impl AsRawFd) -> Result<std::fs::File, String> {
         format!("/proc/self/fd/{}", found.as_raw_fd()),
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
         Mode::empty(),
-    )
-    .map_err(reason)?;
+    )?;
     Ok(opened.into())
 }
 
@@ -695,7 +694,11 @@ pub mod tests {
     #[ignore = "changes the whole process; the test below starts it"]
     fn panic_twice() {
         silence_decoder_panics();
-        for (name, words) in [(THREAD, "in a decoder"), ("other", "somewhere else")] {
+        for (name, words) in [
+            (THREAD, "in a decoder"),
+            (PICTURE_THREAD, "in a picture's decoder"),
+            ("other", "somewhere else"),
+        ] {
             let thread = std::thread::Builder::new().name(name.to_string());
             let panics = thread.spawn(move || panic!("{words}")).unwrap();
             assert!(panics.join().is_err());
@@ -713,6 +716,7 @@ pub mod tests {
         assert!(output.status.success(), "{log}");
         assert!(log.contains("somewhere else"), "{log}");
         assert!(!log.contains("in a decoder"), "{log}");
+        assert!(!log.contains("in a picture's decoder"), "{log}");
     }
 
     #[tokio::test]

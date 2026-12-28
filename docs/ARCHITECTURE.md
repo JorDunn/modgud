@@ -315,8 +315,9 @@ anybody has logged in.
     not matter. The path is opened with `O_PATH` first, so that a pipe cannot
     block and a device is not opened. Only a regular file of at most 16 MiB is
     read.
--   **Limits for one picture.** Sides up to 8192 pixels, 64 MiB of decoded
-    pixels, and 128 MiB for the whole load, checked before a decoder starts.
+-   **Limits for one picture.** Sides up to 8192 pixels and 128 MiB for the
+    whole load, checked before a decoder starts. The `image` crate is also told
+    to allow 64 MiB of decoded pixels, which only counts if the sum is wrong.
     The picture is then scaled to at most 176 pixels.
     -   *Why 128 MiB.* A photo of 4032 x 3024 as a progressive JPEG with full
         color needs a sum of 119 MiB. Larger photos of that kind are refused.
@@ -324,9 +325,13 @@ anybody has logged in.
         progressive JPEG), and an ordinary 4032 x 3024 one 112 MiB, on x86-64
         in a release build.
 -   **All pictures together** take at most 8 MiB once scaled, which is 67
-    square ones. They are loaded one after another, so the peak is one load on
-    top of that. When the next picture does not fit, that user keeps the
+    square ones. They are loaded one after another, so the peak of the pictures
+    is one load on top of that. When the next picture does not fit, that user keeps the
     initials, and a later, smaller one may still show.
+-   **Next to a wallpaper.** The pictures load while the wallpaper of the
+    preselected user does. In the worst case one picture load, up to 128 MiB,
+    comes on top of the wallpaper's 560 MiB. The two do not take turns, so that
+    a slow wallpaper cannot hold the pictures back.
 -   **Refused.** The initials stay, the next of the two files is tried, and the
     log gets one line for the refused one. A missing or closed `~/.face` is the
     usual case and says nothing.
@@ -451,7 +456,8 @@ file shows at the next selection or the next start.
     -   *On top of that* comes the greeter itself, with the machine's image and
         up to three pictures during a fade, one otherwise. In a VM with a
         software renderer, the whole process reached 996 MB with that 14 MiB
-        JPEG.
+        JPEG. A load of a profile picture can run at the same time (see "Profile
+        pictures"), and that figure does not have it.
     -   The sums follow the code of the decoders in `Cargo.lock`. After an
         update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again, and
         run `damage_files` in `image_sieve.rs` with a high number of files.

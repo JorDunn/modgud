@@ -42,6 +42,7 @@ use iced::widget::image::Handle;
 use image::RgbaImage;
 use midgard::avatar::{initials_from, Avatar};
 use rustix::fs::{FileType, Mode, OFlags};
+use rustix::io::Errno;
 
 use crate::config::GreeterConfig;
 use crate::user_wallpaper::{self, Bounds};
@@ -69,9 +70,12 @@ const AVATAR_MAX_DIMENSION: u32 = 176;
 ///
 /// The memory limit is what one load may take, everything included. It is just
 /// enough for a photo of 4032 x 3024 pixels as a progressive JPEG with full
-/// color. The sides stay wide for long pictures, and the pixels alone have a
-/// limit of 64 MiB. `docs/ARCHITECTURE.md`, "Profile pictures", has the
-/// numbers.
+/// color. The sides stay wide for long pictures. `docs/ARCHITECTURE.md`,
+/// "Profile pictures", has the numbers.
+///
+/// `max_pixels` is what the `image` crate itself is told to allow. The sum
+/// counts the pixels at least twice, so `max_memory` refuses first, and this
+/// one only holds if the sum is ever wrong.
 ///
 /// `scaling` is for the resize to [`AVATAR_MAX_DIMENSION`]: `image` first
 /// shrinks one side, into 16 bytes for each pixel of the other.
@@ -211,14 +215,13 @@ pub fn discover(config: GreeterConfig) -> impl Stream<Item = Discovered> {
 /// [`discover`] once the accounts are read: sends the list of those that get a
 /// tile, then their pictures.
 async fn report(
-    mut rows: Vec<Row>,
+    rows: Vec<Row>,
     config: &GreeterConfig,
     mut steps: iced::futures::channel::mpsc::Sender<Discovered>,
 ) {
-    rows.retain(|row| passes(row, config));
-
+    let rows = filter(rows, config);
     let roster = Roster {
-        users: filter(rows.clone(), config),
+        users: rows.iter().map(to_user).collect(),
     };
     // An error means that the greeter is closing.
     let _ = steps.send(Discovered::Listed(roster)).await;
@@ -440,8 +443,7 @@ fn parse_passwd_line(line: &str) -> Option<Row> {
 
 /// The uid/shell/`hide_users`/lock predicate (`docs/ARCHITECTURE.md`,
 /// "Decisions", Users row; for `locked`, see the module doc comment). Pure and
-/// unit-tested directly against [`Row`] fixtures, independent of [`to_user`]'s
-/// pictures.
+/// unit-tested directly against [`Row`] fixtures, independent of the pictures.
 fn passes(row: &Row, config: &GreeterConfig) -> bool {
     if !(MIN_UID..=MAX_UID).contains(&row.uid) {
         return false;
@@ -458,21 +460,20 @@ fn passes(row: &Row, config: &GreeterConfig) -> bool {
     true
 }
 
-/// Filters `rows` and turns each survivor into a [`User`], with initials.
-/// Its picture comes later, from [`load_pictures`].
-fn filter(rows: Vec<Row>, config: &GreeterConfig) -> Vec<User> {
-    rows.into_iter()
-        .filter(|row| passes(row, config))
-        .map(to_user)
-        .collect()
+/// The rows that get a tile.
+fn filter(mut rows: Vec<Row>, config: &GreeterConfig) -> Vec<Row> {
+    rows.retain(|row| passes(row, config));
+    rows
 }
 
-fn to_user(row: Row) -> User {
+/// The tile's user, with initials. The picture comes later, from
+/// [`load_pictures`].
+fn to_user(row: &Row) -> User {
     User {
-        avatar: Avatar::Initials(initials_from(&row.display_name)),
-        name: row.name,
-        display_name: row.display_name,
+        name: row.name.clone(),
+        display_name: row.display_name.clone(),
         uid: row.uid,
+        avatar: Avatar::Initials(initials_from(&row.display_name)),
     }
 }
 
@@ -517,10 +518,10 @@ fn load_picture(row: &Row, left: usize, log: &mut impl FnMut(String)) -> Option<
         };
         let bytes = match read_picture(&path) {
             Ok(bytes) => bytes,
-            // Most accounts have no `~/.face`, or a home that is closed to
-            // the greeter. That says nothing. A missing `IconFile` does.
-            Err(NotRead::NotFound(_)) if !configured => continue,
-            Err(NotRead::NotFound(reason) | NotRead::Refused(reason)) => {
+            // Most accounts have no `~/.face`, or one that is closed to the
+            // greeter. That says nothing. A missing `IconFile` does.
+            Err(NotRead::Unavailable(_)) if !configured => continue,
+            Err(NotRead::Unavailable(reason) | NotRead::Refused(reason)) => {
                 log(refused(&reason));
                 continue;
             }
@@ -544,9 +545,22 @@ fn load_picture(row: &Row, left: usize, log: &mut impl FnMut(String)) -> Option<
 
 /// Why there are no bytes to decode.
 enum NotRead {
-    /// There is no file, or the greeter may not look at it.
-    NotFound(String),
+    /// There is no file, or the greeter may not look at it or read it.
+    Unavailable(String),
     Refused(String),
+}
+
+impl From<Errno> for NotRead {
+    fn from(err: Errno) -> NotRead {
+        let reason = user_wallpaper::reason(err);
+        match err {
+            Errno::NOENT | Errno::NOTDIR | Errno::ACCESS | Errno::PERM => {
+                NotRead::Unavailable(reason)
+            }
+            // For example links that lead in a circle.
+            _ => NotRead::Refused(reason),
+        }
+    }
 }
 
 /// Reads a picture file of at most [`user_wallpaper::MAX_FILE_BYTES`].
@@ -555,19 +569,16 @@ enum NotRead {
 /// photo. The first open only names the file (`O_PATH`), so that a pipe cannot
 /// make the thread wait and a device does nothing.
 fn read_picture(path: &Path) -> Result<Vec<u8>, NotRead> {
-    let not_found = |err| NotRead::NotFound(user_wallpaper::reason(err));
-    let found =
-        rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).map_err(not_found)?;
-    let stat = rustix::fs::fstat(&found).map_err(not_found)?;
+    let found = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+    let stat = rustix::fs::fstat(&found)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(NotRead::Refused("it is not a regular file".to_string()));
     }
     if u64::try_from(stat.st_size).map_or(true, |size| size > user_wallpaper::MAX_FILE_BYTES) {
         return Err(NotRead::Refused(user_wallpaper::too_large()));
     }
-    user_wallpaper::reopen(&found)
-        .and_then(user_wallpaper::read)
-        .map_err(NotRead::Refused)
+    let file = user_wallpaper::reopen(&found)?;
+    user_wallpaper::read(file).map_err(NotRead::Refused)
 }
 
 /// Checks and decodes one picture, and scales it to at most
@@ -678,7 +689,7 @@ mod tests {
             row("daemon", 1, "/usr/sbin/nologin"),
         ];
 
-        let users = filter(rows, &config);
+        let users: Vec<User> = filter(rows, &config).iter().map(to_user).collect();
 
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].name, "jordan");
@@ -691,7 +702,7 @@ mod tests {
         let mut account = row("jordan", 1000, "/bin/zsh");
         account.display_name = "Jordan Dunn".to_string();
 
-        let users = filter(vec![account], &config);
+        let users: Vec<User> = filter(vec![account], &config).iter().map(to_user).collect();
 
         assert_eq!(users[0].display_name, "Jordan Dunn");
         assert_eq!(users[0].uid, 1000);
@@ -816,17 +827,15 @@ mod tests {
 
     #[test]
     fn a_small_avatar_decodes_without_scaling() {
-        assert!(decode_avatar(tiny_png_bytes(2, 2)).is_ok());
+        let picture = decode_avatar(tiny_png_bytes(2, 2)).unwrap();
+        assert_eq!(picture.dimensions(), (2, 2));
     }
 
     #[test]
     fn an_oversized_avatar_is_downscaled_to_the_cap() {
-        // `Handle` has no public width/height accessor (same limitation
-        // `wallpaper.rs`'s tests note), so this only proves decoding an
-        // oversized source still produces a handle rather than failing —
-        // `scale_to_cap`-shaped downscaling is exercised directly on
-        // `wallpaper.rs`'s own copy of the same logic.
-        assert!(decode_avatar(tiny_png_bytes(300, 200)).is_ok());
+        // The longer side goes to the cap, and the shape stays.
+        let picture = decode_avatar(tiny_png_bytes(300, 200)).unwrap();
+        assert_eq!(picture.dimensions(), (176, 117));
     }
 
     #[test]
@@ -853,10 +862,10 @@ mod tests {
 
     #[test]
     fn an_avatar_over_the_decode_allocation_cap_is_rejected() {
-        // 4200x4200 RGBA is ~67 MiB raw — both dimensions stay well under
-        // the width/height cap, isolating the allocation limit — and it is
-        // comfortably under `image`'s stock 512 MiB default, so this would
-        // decode successfully without this decoder's own tighter cap.
+        // 4200x4200 RGBA is ~67 MiB raw, and the sum for it about 141 MiB.
+        // Both dimensions stay well under the width/height cap, so this is the
+        // memory limit alone. It is comfortably under `image`'s stock 512 MiB
+        // default, so it would decode without this decoder's own tighter cap.
         assert!(decode_avatar(tiny_png_bytes(4_200, 4_200)).is_err());
     }
 
@@ -884,8 +893,46 @@ mod tests {
         for format in [Jpeg, Png, WebP] {
             let small = decode_avatar(encoded(20, 10, format)).unwrap();
             assert_eq!(small.dimensions(), (20, 10), "{format:?}");
-            let photo = decode_avatar(encoded(4032, 3024, format)).unwrap();
-            assert_eq!(photo.dimensions(), (176, 132), "{format:?}");
+            let large = decode_avatar(encoded(400, 300, format)).unwrap();
+            assert_eq!(large.dimensions(), (176, 132), "{format:?}");
+        }
+    }
+
+    /// The sum comes from the headers, so nothing is decoded here: that takes
+    /// many seconds for each in a debug build.
+    #[test]
+    fn a_photo_of_12_megapixels_is_within_the_memory_limit() {
+        use crate::hostile_images::{chunk, lossy, png_chunk, progressive_jpeg, webp};
+        use image::ImageFormat::{Jpeg, Png, WebP};
+        // 8 bits for each of three colors.
+        let header = [
+            &4032_u32.to_be_bytes()[..],
+            &3024_u32.to_be_bytes(),
+            &[8, 2, 0, 0, 0],
+        ]
+        .concat();
+        let png = [
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+            png_chunk(b"IHDR", &header),
+            png_chunk(b"IEND", &[]),
+        ]
+        .concat();
+        for (format, file) in [
+            // Full color and in several scans, which needs the most.
+            (Jpeg, progressive_jpeg(4032, 3024, 3, 1)),
+            (Png, png),
+            (WebP, webp(&[chunk(b"VP8 ", &lossy(4032, 3024))])),
+        ] {
+            let sifted = crate::image_sieve::sift(
+                format,
+                &file,
+                PICTURE.max_side,
+                PICTURE.max_memory,
+                PICTURE.scaling,
+            )
+            .unwrap();
+            let memory = sifted.memory;
+            assert!(memory <= PICTURE.max_memory, "{format:?}: {memory}");
         }
     }
 
@@ -991,6 +1038,26 @@ mod tests {
         assert_eq!(lines, Vec::<String>::new());
         let rows = [home.row("ada", Some(home.icon()))];
         let (_, lines) = load(&rows, ALL_PICTURES_MAX_BYTES);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    /// Needs a user that file modes apply to, so not root.
+    #[test]
+    fn a_face_that_the_greeter_may_not_read_says_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new("closed");
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+        std::fs::set_permissions(home.face(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (pictures, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+        assert!(pictures.is_empty());
+        assert_eq!(lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_face_that_links_in_a_circle_gives_one_line() {
+        let home = Home::new("circle");
+        std::os::unix::fs::symlink(home.face(), home.face()).unwrap();
+        let (_, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
         assert_eq!(lines.len(), 1, "{lines:?}");
     }
 
