@@ -749,6 +749,14 @@ impl Reveal {
         }
     }
 
+    /// Puts the profile picture of `name` on their tile. Pictures come after
+    /// the roster, and change nothing else: not the focus, and not the login.
+    pub fn set_picture(&mut self, name: &str, picture: iced::widget::image::Handle) {
+        if let Some(user) = self.users.users.iter_mut().find(|user| user.name == name) {
+            user.avatar = midgard::avatar::Avatar::Photo(picture);
+        }
+    }
+
     /// Numbers one new request. Called exactly where an [`Effect`] that talks
     /// to greetd is built; such an effect cannot be built without an id.
     ///
@@ -2269,6 +2277,28 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_picture_that_arrives_later_goes_on_its_users_tile() {
+        let mut reveal = Reveal::new(
+            &GreeterConfig::default(),
+            &SavedState::default(),
+            Instant::now(),
+            0,
+        );
+        reveal.set_users(roster(&["ada", "bob"]));
+        let focus = reveal.focus;
+
+        reveal.set_picture(
+            "bob",
+            iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]),
+        );
+
+        let users = &reveal.users.users;
+        assert!(matches!(users[0].avatar, avatar::Avatar::Initials(_)));
+        assert!(matches!(users[1].avatar, avatar::Avatar::Photo(_)));
+        assert_eq!(reveal.focus, focus);
     }
 
     /// A miniature `main.rs`: it performs the effects the machine returns

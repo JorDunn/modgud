@@ -28,7 +28,6 @@
 use image::{ImageDecoder, ImageFormat};
 
 use crate::vp8l::{self, Refusal};
-use crate::wallpaper::MAX_DIMENSION;
 
 /// The most times that a JPEG may send its data. Ordinary programs write 1 for
 /// a plain file and about 10 for a progressive one, or 18 with four
@@ -45,6 +44,8 @@ pub struct Sifted {
     /// The most memory that decoding and scaling can take, the pixels and
     /// `bytes` included.
     pub memory: u64,
+    /// What the decoder needs on top of the pixels.
+    working: u64,
     /// The width and the height.
     size: (u32, u32),
     /// The most bytes that the decoded pixels can take.
@@ -54,14 +55,13 @@ pub struct Sifted {
 impl Sifted {
     /// `picture` is what the decoded pixels take, and `working` what the
     /// decoder needs on top of them.
+    ///
+    /// [`sift`] fills in `memory`, which needs what the caller does next.
     fn new(bytes: Vec<u8>, size: (u32, u32), picture: u64, working: u64) -> Sifted {
-        // After the decoder has ended, `user_wallpaper.rs` makes a smaller
-        // picture from the pixels, and then gives it four channels.
-        let scaled = picture.max(4 * u64::from(MAX_DIMENSION).pow(2));
-        let memory = bytes.len() as u64 + picture + working.max(scaled) + SMALL_BYTES;
         Sifted {
             bytes,
-            memory,
+            memory: 0,
+            working,
             size,
             picture,
         }
@@ -77,18 +77,28 @@ impl Sifted {
 
 /// Prepares a JPEG, PNG or WebP file in which no side may be over `max_side`.
 /// `max_memory` only ends the count early: compare [`Sifted::memory`] with it.
+/// `scaling` is the most that the caller takes to make its smaller picture,
+/// next to the decoded pixels.
 pub fn sift(
     format: ImageFormat,
     file: &[u8],
     max_side: u32,
     max_memory: u64,
+    scaling: u64,
 ) -> Result<Sifted, String> {
-    match format {
+    let mut sifted = match format {
         ImageFormat::Jpeg => jpeg(file, max_side),
         ImageFormat::Png => png(file, max_side),
         ImageFormat::WebP => webp(file, max_side, max_memory),
         _ => Err("no other format is supported".to_string()),
-    }
+    }?;
+    // The decoder has ended when the caller scales the pixels, so only the
+    // larger of what each needs counts. At least the size of the pixels counts,
+    // because the wallpaper's smaller copy may be as large as they are.
+    let after = sifted.picture.max(scaling);
+    sifted.memory =
+        sifted.bytes.len() as u64 + sifted.picture + sifted.working.max(after) + SMALL_BYTES;
+    Ok(sifted)
 }
 
 fn cut_off() -> String {
@@ -601,7 +611,7 @@ mod tests {
         progressive_jpeg, segment, webp, webp_with_groups, Random,
     };
     use crate::user_wallpaper::tests::encoded;
-    use crate::user_wallpaper::{decode, MAX_MEMORY, MAX_SIDE};
+    use crate::user_wallpaper::{decode, MAX_MEMORY, MAX_SIDE, SCALING_BYTES};
     use image::{ImageDecoder, ImageReader, ImageResult};
     use std::io::Cursor;
     use std::path::PathBuf;
@@ -609,7 +619,7 @@ mod tests {
     use std::time::Instant;
 
     fn sifted(format: ImageFormat, file: &[u8]) -> Result<Sifted, String> {
-        sift(format, file, MAX_SIDE, MAX_MEMORY)
+        sift(format, file, MAX_SIDE, MAX_MEMORY, SCALING_BYTES)
     }
 
     // ---- What is left out ------------------------------------------------

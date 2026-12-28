@@ -26,7 +26,7 @@ Binding. Each row is the current behavior.
 | Session commands | `Exec` follows the quoting, escaping and field code rules of [Desktop Entry Specification 1.5](https://specifications.freedesktop.org/desktop-entry/1.5/exec-variables.html); `session-command` follows the quoting rules only. A file whose `Exec` cannot be parsed is skipped with a warning; such a `session-command` gives way to the default. Each argument is quoted for the shell greetd runs it with. |
 | Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. `show-user-list = false` (default `true`) hides every tile. With no tiles to show, for that reason or any other, the username field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
 | User discovery | AccountsService on the system bus. On any failure, the whole list comes from `/etc/passwd` instead. |
-| Avatars | The AccountsService icon, then `~/.face`, then an initials disc. File size, decoded dimensions and decoder memory are all capped, because this reads user-supplied files before login. |
+| Avatars | The AccountsService icon, then `~/.face`, then an initials disc. JPEG, PNG or WebP. File size, sides and the memory of one decode and of all pictures together are capped, because this reads user-supplied files before login: see "Profile pictures". |
 | Reveal | At rest: clock and date in the center, battery and power buttons at the top. A click, a tap or any key except Escape wakes the tiles, with the last user preselected. Moving the pointer does not. Enter or a click on a tile starts the conversation. Escape, or 30 seconds without input, returns to rest. The key that woke the screen is never used as password input. |
 | Login conversation | Visible and secret prompts, info and error messages, the expired-password chain, wrong-password feedback, a growing delay after each failure, and a message when greetd cannot be reached. Errors take the theme's danger color, and other messages its accent text color. |
 | Keyboard state | "Caps Lock on" is inferred from the case of typed letters. The layout name comes from niri's IPC and shows only when more than one layout is configured. Both show at rest too. There is no control to switch layouts. |
@@ -55,7 +55,8 @@ src/
 ├── backend.rs          # Backend trait, Step, Password; FakeBackend for tests
 ├── greetd.rs           # GreetdBackend: the socket at $GREETD_SOCK
 ├── wallpaper.rs        # the machine's image: decode, downscale, cache under the state folder
-├── user_wallpaper.rs   # a user's own image: hostile input, opened and decoded with limits
+├── user_wallpaper.rs   # a user's own image: hostile input, opened and decoded with limits;
+│                       # its checked decoder serves the profile pictures too
 ├── image_sieve.rs      # rebuilds a user's image with the picture only, and adds up the memory
 ├── vp8l.rs             # the same sum for lossless WebP, from its bit stream
 ├── backdrop.rs         # which image shows, one load at a time, and the fade
@@ -168,6 +169,8 @@ sessions, the saved state and the power confirmation.
     the handoff to the session.
 -   The user list, the wallpaper, the greetd connection and the keyboard layouts
     load as separate tasks, so a slow one never blocks the first frame.
+-   The user list comes with initials. Each profile picture follows as a
+    message of its own, which changes the tile and nothing else.
 
 ## Reveal state machine
 
@@ -295,8 +298,42 @@ Binding. A change that breaks one of these is a security defect.
 8.  **No `dev-*` cargo feature.** `fake-greetd` is the development bypass, and it
     refuses to bind the real greetd's socket.
 
-9.  **A user's wallpaper is hostile input.** Every rule in the reader's half of
-    "Login wallpapers" holds for every file, before anybody has logged in.
+9.  **A user's image is hostile input.** Every rule in the reader's half of
+    "Login wallpapers" holds for every file, and every rule in "Profile
+    pictures", before anybody has logged in.
+
+## Profile pictures
+
+Binding. A picture is the account's `IconFile`, else `~/.face`, read before
+anybody has logged in.
+
+-   **The same check as a wallpaper.** The picture goes through
+    `decode_checked` in `user_wallpaper.rs`, so everything under "What the
+    reader does" about formats, decoding and one file for two readers holds. No
+    other path leads to a decoder.
+-   **Opening.** Unlike a wallpaper, a symlink is followed, and the owner does
+    not matter. The path is opened with `O_PATH` first, so that a pipe cannot
+    block and a device is not opened. Only a regular file of at most 16 MiB is
+    read.
+-   **Limits for one picture.** Sides up to 8192 pixels, 64 MiB of decoded
+    pixels, and 128 MiB for the whole load, checked before a decoder starts.
+    The picture is then scaled to at most 176 pixels.
+    -   *Why 128 MiB.* A photo of 4032 x 3024 as a progressive JPEG with full
+        color needs a sum of 119 MiB. Larger photos of that kind are refused.
+    -   *Measured.* The worst files that are still accepted took 120 MiB (a
+        progressive JPEG), and an ordinary 4032 x 3024 one 112 MiB, on x86-64
+        in a release build.
+-   **All pictures together** take at most 8 MiB once scaled, which is 67
+    square ones. They are loaded one after another, so the peak is one load on
+    top of that. When the next picture does not fit, that user keeps the
+    initials, and a later, smaller one may still show.
+-   **Refused.** The initials stay, the next of the two files is tried, and the
+    log gets one line for the refused one. A missing or closed `~/.face` is the
+    usual case and says nothing.
+-   **Time.** The users are listed before any picture is read, and the pictures
+    load on a thread of their own. No tile and no login waits for them. A file
+    that never ends a read, on a file system of its owner, stops only the
+    pictures that come after it.
 
 ## Login wallpapers
 
@@ -483,8 +520,8 @@ file shows at the next selection or the next start.
 -   **The screen goes blank briefly** between the greeter's niri quitting and the
     user's session drawing. This cannot be avoided with this design.
 
--   **The login wallpapers have had no security review yet.** They need one
-    before a release.
+-   **The login wallpapers and the profile pictures have had no security review
+    yet.** They need one before a release.
 
 ## Recorded deviations
 

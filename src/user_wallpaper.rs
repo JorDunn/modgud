@@ -47,6 +47,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
 
 use crate::image_sieve::{sift, too_much_memory};
+use crate::modules::users::PICTURE_THREAD;
 use crate::wallpaper::{on_a_thread, MAX_DIMENSION};
 
 /// The file's fixed name in the user's folder. It has no extension, because
@@ -54,7 +55,7 @@ use crate::wallpaper::{on_a_thread, MAX_DIMENSION};
 pub const FILE_NAME: &str = "wallpaper";
 
 /// The largest file that is read.
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The largest width and the largest height of an image, in pixels.
 pub const MAX_SIDE: u32 = 7680;
@@ -72,6 +73,10 @@ const MAX_PIXEL_BYTES: u64 = 256 * 1024 * 1024;
 /// expensive picture that people really have at 7680 x 7680 is a progressive
 /// JPEG with full color, which needs 546 MiB with a file of 16 MiB.
 pub const MAX_MEMORY: u64 = 560 * 1024 * 1024;
+
+/// The most that [`shrink`] and the step to four channels take next to the
+/// decoded pixels.
+pub const SCALING_BYTES: u64 = 4 * (MAX_DIMENSION as u64).pow(2);
 
 /// How long one load may take. A thread cannot be stopped, so nothing ends
 /// then: the load is only reported as overdue.
@@ -131,13 +136,15 @@ fn steps(
     })
 }
 
-/// Keeps a panic in [`load`] out of the log. A user's file may be able to make a
+/// Keeps a panic on a thread that decodes a user's file out of the log: the
+/// wallpaper's, and the profile pictures'. Such a file may be able to make a
 /// decoder panic, and the log has its own line about the file then. Every other
 /// panic is reported as before.
 pub fn silence_decoder_panics() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
-        if std::thread::current().name() != Some(THREAD) {
+        let name = std::thread::current().name().map(str::to_owned);
+        if !matches!(name.as_deref(), Some(THREAD | PICTURE_THREAD)) {
             report(panic);
         }
     }));
@@ -172,6 +179,11 @@ fn open(dir: &Path, uid: u32) -> Result<std::fs::File, String> {
         return Err(too_large());
     }
 
+    reopen(&found)
+}
+
+/// Opens for reading the very file that `found`, an `O_PATH` handle, names.
+pub fn reopen(found: &impl AsRawFd) -> Result<std::fs::File, String> {
     // The entry in `/proc` leads to the very file that `found` names, whatever
     // is at its path by now. `NONBLOCK` is for a file lease: its owner can use
     // one to make an ordinary open wait.
@@ -185,7 +197,7 @@ fn open(dir: &Path, uid: u32) -> Result<std::fs::File, String> {
 }
 
 /// Reads all of `file`, but never more than one byte over the limit.
-fn read(file: impl Read) -> Result<Vec<u8>, String> {
+pub fn read(file: impl Read) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -196,23 +208,57 @@ fn read(file: impl Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// What one image may cost before it is decoded.
+pub struct Bounds {
+    /// The largest width and height, in pixels.
+    pub max_side: u32,
+    /// The most memory that one load may take, everything included.
+    pub max_memory: u64,
+    /// The most memory that the decoded pixels may take.
+    pub max_pixels: u64,
+    /// What the caller takes to scale the pixels down.
+    pub scaling: u64,
+}
+
+const WALLPAPER: Bounds = Bounds {
+    max_side: MAX_SIDE,
+    max_memory: MAX_MEMORY,
+    max_pixels: MAX_PIXEL_BYTES,
+    scaling: SCALING_BYTES,
+};
+
 /// Takes the file by value, so that it is gone before the decoder starts.
 pub fn decode(file: Vec<u8>) -> Loaded {
+    let pixels = shrink(decode_checked(file, &WALLPAPER)?).into_rgba8();
+    let (width, height) = pixels.dimensions();
+    Ok(Handle::from_rgba(width, height, pixels.into_raw()))
+}
+
+/// The one way from a user's file to a decoder: `image_sieve.rs` first, then
+/// the decoder on the file that it built. The wallpapers and the profile
+/// pictures in `modules/users.rs` both come through here.
+pub fn decode_checked(file: Vec<u8>, bounds: &Bounds) -> Result<DynamicImage, String> {
     let format = match image::guess_format(&file) {
         Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)) => format,
         _ => return Err("it is not a JPEG, PNG or WebP image".to_string()),
     };
-    let sifted = sift(format, &file, MAX_SIDE, MAX_MEMORY)?;
+    let sifted = sift(
+        format,
+        &file,
+        bounds.max_side,
+        bounds.max_memory,
+        bounds.scaling,
+    )?;
     drop(file);
-    if sifted.memory > MAX_MEMORY {
+    if sifted.memory > bounds.max_memory {
         return Err(too_much_memory());
     }
 
     // `Limits` is `#[non_exhaustive]`, so it cannot be written as a literal.
     let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_PIXEL_BYTES);
+    limits.max_image_width = Some(bounds.max_side);
+    limits.max_image_height = Some(bounds.max_side);
+    limits.max_alloc = Some(bounds.max_pixels);
     let bytes = std::io::Cursor::new(sifted.bytes.as_slice());
     let mut reader = ImageReader::with_format(bytes, format);
     reader.limits(limits.clone());
@@ -222,11 +268,7 @@ pub fn decode(file: Vec<u8>) -> Loaded {
         return Err("the decoder finds another picture in it".to_string());
     }
     limits.reserve(decoder.total_bytes()).map_err(reason)?;
-    let image = DynamicImage::from_decoder(decoder).map_err(reason)?;
-
-    let pixels = shrink(image).into_rgba8();
-    let (width, height) = pixels.dimensions();
-    Ok(Handle::from_rgba(width, height, pixels.into_raw()))
+    DynamicImage::from_decoder(decoder).map_err(reason)
 }
 
 /// Scales `image` down to what the largest screens show.
@@ -242,12 +284,12 @@ fn shrink(image: DynamicImage) -> DynamicImage {
     image.thumbnail(MAX_DIMENSION, MAX_DIMENSION)
 }
 
-fn too_large() -> String {
+pub fn too_large() -> String {
     format!("it is over {} MiB", MAX_FILE_BYTES / 1024 / 1024)
 }
 
 /// An error as part of one line in the log, whatever is in it.
-fn reason(err: impl std::fmt::Display) -> String {
+pub fn reason(err: impl std::fmt::Display) -> String {
     err.to_string()
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
