@@ -10,9 +10,15 @@
 //!
 //! Both paths produce the same intermediate shape, [`Row`]: a plain,
 //! `Debug`/`Clone`/`PartialEq` struct with no D-Bus or filesystem type in it,
-//! so [`passes`] (the uid/shell/hide/lock filter) and [`to_user`] (the avatar
-//! resolution) are unit-tested against fixture rows — never a live bus or the
-//! real `/etc/passwd` (filter tests must not touch the live file).
+//! so [`passes`] (the uid/shell/hide/lock filter) and [`load_pictures`] are
+//! unit-tested against fixture rows — never a live bus or the real
+//! `/etc/passwd` (filter tests must not touch the live file).
+//!
+//! # The list first, the pictures after
+//!
+//! [`discover`] reports the users with initials, and then each profile picture
+//! as it is ready. A picture is a user's file, so it may be slow or hostile,
+//! and no tile and no login waits for it.
 //!
 //! # Why `Locked` is filtered too
 //!
@@ -25,17 +31,21 @@
 //!
 //! `UserName`, `RealName`, `IconFile`, `SystemAccount` and `Locked` are not
 //! every property a [`Row`] needs to exist at all. [`passes`] cannot apply the
-//! shell filter without a shell, and the avatar's `~/.face` fallback
-//! (`midgard::avatar::Avatar::resolve`) cannot try a candidate without a
-//! home directory. Both `Shell` and `HomeDirectory` are real, standard
+//! shell filter without a shell, and the `~/.face` fallback of a profile
+//! picture cannot try a candidate without a home directory. Both `Shell` and `HomeDirectory` are real, standard
 //! `org.freedesktop.Accounts.User` properties (the same ones a live `busctl
 //! introspect` against accounts-daemon shows).
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use iced::futures::{SinkExt, Stream};
 use iced::widget::image::Handle;
-use midgard::avatar::Avatar;
+use image::RgbaImage;
+use midgard::avatar::{initials_from, Avatar};
+use rustix::fs::{FileType, Mode, OFlags};
+use rustix::io::Errno;
 
 use crate::config::GreeterConfig;
+use crate::user_wallpaper::{self, Bounds};
 
 /// uid range §7 tiles are drawn from (`docs/ARCHITECTURE.md`, "Decisions",
 /// Users row).
@@ -53,23 +63,37 @@ const MAX_UID: u32 = 60000;
 /// here.
 const AVATAR_MAX_DIMENSION: u32 = 176;
 
-/// **L-2** (docs/REVIEW-v0.1.md): the decode-time width/height cap
-/// `decode_avatar` enforces before it will even attempt to decode. This runs
-/// pre-auth on bytes an unprivileged user chose (`~/.face`, an `IconFile`),
-/// and `image`'s stock `Limits::default()` leaves both of these unbounded — a
-/// decompression bomb merely *errors* rather than allocating unbounded
-/// (`max_alloc` below is what catches that), but a login surface should not
-/// inherit a general-purpose decoder's generous defaults for input nobody has
-/// authenticated yet. 8192 px is far beyond anything a real avatar photo needs
-/// (the on-screen size is 88 px, and [`AVATAR_MAX_DIMENSION`] downscales to
-/// 176 px immediately after).
-const AVATAR_DECODE_MAX_DIMENSION: u32 = 8192;
+/// A profile picture is read before anybody has logged in, from a file that
+/// its user chose (`~/.face`, an `IconFile`), so it goes through the same
+/// check as a login wallpaper ([`user_wallpaper::decode_checked`]), with
+/// limits for a small picture.
+///
+/// The memory limit is what one load may take, everything included. It is just
+/// enough for a photo of 4032 x 3024 pixels as a progressive JPEG with full
+/// color. The sides stay wide for long pictures. `docs/ARCHITECTURE.md`,
+/// "Profile pictures", has the numbers.
+///
+/// `max_pixels` is what the `image` crate itself is told to allow. The sum
+/// counts the pixels at least twice, so `max_memory` refuses first, and this
+/// one only holds if the sum is ever wrong.
+///
+/// `scaling` is for the resize to [`AVATAR_MAX_DIMENSION`]: `image` first
+/// shrinks one side, into 16 bytes for each pixel of the other.
+const PICTURE: Bounds = Bounds {
+    max_side: 8192,
+    max_memory: 128 * 1024 * 1024,
+    max_pixels: 64 * 1024 * 1024,
+    scaling: 16 * AVATAR_MAX_DIMENSION as u64 * 8192,
+};
 
-/// **L-2**: the decode-time allocation cap, tighter than `image`'s stock 512
-/// MiB default for the same pre-auth reason as
-/// [`AVATAR_DECODE_MAX_DIMENSION`]. 64 MiB is enormously more than any real
-/// avatar photo needs.
-const AVATAR_DECODE_MAX_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+/// The most that the pictures of all listed users may take together. They are
+/// decoded one after another, so only the finished ones add up, and each stays
+/// for as long as the greeter runs. A square one takes 121 KiB, so this is
+/// enough for 67 of them. Users after that show their initials.
+const ALL_PICTURES_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// The name of the thread that loads the profile pictures.
+pub const PICTURE_THREAD: &str = "profile-pictures";
 
 /// Where the passwd fallback reads from. A `const` (not a parameter to
 /// [`discover`]) because there is exactly one real answer on a running
@@ -93,8 +117,8 @@ pub struct User {
     /// to `name` when that's empty (see [`Row`]'s doc comment).
     pub display_name: String,
     pub uid: u32,
-    /// Resolved once, at discovery time (icon file → decoded photo, else
-    /// initials) — never re-resolved by the view. The hand-written `Debug`
+    /// Initials at discovery time, then the photo if one loads ([`Discovered`]) —
+    /// never resolved by the view. The hand-written `Debug`
     /// below deliberately leaves it out — see the struct doc comment. The tile
     /// view in `modules::reveal` reads it.
     #[allow(dead_code)] // the tile view renders this
@@ -146,13 +170,21 @@ struct Row {
     /// `IconFile`/nothing (passwd has no such field) — `None` means "no
     /// configured avatar", not "avatar lookup failed".
     icon_file: Option<PathBuf>,
-    /// The account's home directory, if known — the `~/.face` candidate in
-    /// `Avatar::resolve`'s precedence. Passwd rows always have one (it's a
+    /// The account's home directory, if known — the `~/.face` candidate, after
+    /// `icon_file`. Passwd rows always have one (it's a
     /// required field); AccountsService rows fall back to `None` only if
     /// `HomeDirectory` somehow comes back empty.
     home: Option<PathBuf>,
     system_account: bool,
     locked: bool,
+}
+
+/// What discovery reports, in this order.
+pub enum Discovered {
+    /// Every listed user, with initials. Comes first and once.
+    Listed(Roster),
+    /// The profile picture of the user with this name.
+    Picture(String, Handle),
 }
 
 /// Discover the roster: try `org.freedesktop.Accounts` on the system bus, and
@@ -161,24 +193,63 @@ struct Row {
 /// not a per-row one: a single bad row from accounts-daemon aborts that
 /// attempt entirely rather than mixing bus rows with passwd rows.
 ///
-/// Called once from `main.rs`'s `boot()` as a `Task::perform`, off the UI
-/// thread's synchronous path (the passwd read and the D-Bus round trips both
-/// do real I/O). It takes `&GreeterConfig` rather than an owned value because
-/// `boot()` clones the config into the future itself so this signature can
-/// stay a borrow.
-pub async fn discover(config: &GreeterConfig) -> Roster {
-    let rows = match discover_via_accounts_service().await {
-        Ok(rows) => rows,
-        Err(err) => {
-            eprintln!(
-                "modgud: org.freedesktop.Accounts unavailable ({err}) — falling back to /etc/passwd"
-            );
-            discover_via_passwd()
-        }
-    };
+/// Called once from `main.rs`'s `boot()` as a `Task::run`. The list does not
+/// wait for any picture, so a slow file cannot keep the tiles away.
+pub fn discover(config: GreeterConfig) -> impl Stream<Item = Discovered> {
+    // A stream that is written like a function: each `send` hands one item to
+    // iced, which turns it into a message.
+    iced::stream::channel(1, async move |steps| {
+        let rows = match discover_via_accounts_service().await {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!(
+                    "modgud: org.freedesktop.Accounts unavailable ({err}) — falling back to /etc/passwd"
+                );
+                discover_via_passwd()
+            }
+        };
+        report(rows, &config, steps).await;
+    })
+}
 
-    Roster {
-        users: filter(rows, config),
+/// [`discover`] once the accounts are read: sends the list of those that get a
+/// tile, then their pictures.
+async fn report(
+    rows: Vec<Row>,
+    config: &GreeterConfig,
+    mut steps: iced::futures::channel::mpsc::Sender<Discovered>,
+) {
+    let rows = filter(rows, config);
+    let roster = Roster {
+        users: rows.iter().map(to_user).collect(),
+    };
+    // An error means that the greeter is closing.
+    let _ = steps.send(Discovered::Listed(roster)).await;
+
+    // Reading and decoding block, so they get a plain thread. It hands
+    // each picture back through a channel, and the channel closes when the
+    // thread ends and drops its sender. Like the wallpaper's thread, it
+    // does not hold up the exit of the greeter.
+    let (found, mut pictures) = tokio::sync::mpsc::unbounded_channel();
+    let started = std::thread::Builder::new()
+        .name(PICTURE_THREAD.to_string())
+        .spawn(move || {
+            load_pictures(
+                &rows,
+                ALL_PICTURES_MAX_BYTES,
+                |name, picture| {
+                    let (width, height) = picture.dimensions();
+                    let handle = Handle::from_rgba(width, height, picture.into_raw());
+                    let _ = found.send(Discovered::Picture(name.to_string(), handle));
+                },
+                |line| eprintln!("modgud: {line}"),
+            );
+        });
+    if let Err(err) = started {
+        eprintln!("modgud: the profile pictures are not loaded ({err})");
+    }
+    while let Some(step) = pictures.recv().await {
+        let _ = steps.send(step).await;
     }
 }
 
@@ -354,7 +425,7 @@ fn parse_passwd_line(line: &str) -> Option<Row> {
         .to_string();
 
     // `/etc/passwd` has no `IconFile` or `Locked` concept — every row gets
-    // `icon_file: None` (so `Avatar::resolve` only ever tries `~/.face` for
+    // `icon_file: None` (so only `~/.face` is ever tried for
     // this path) and `locked: false` (a locked account here would show as a
     // login failure instead, which is an acceptable v0.1 gap on the
     // fallback path — accounts-daemon is what actually tracks locking).
@@ -372,8 +443,7 @@ fn parse_passwd_line(line: &str) -> Option<Row> {
 
 /// The uid/shell/`hide_users`/lock predicate (`docs/ARCHITECTURE.md`,
 /// "Decisions", Users row; for `locked`, see the module doc comment). Pure and
-/// unit-tested directly against [`Row`] fixtures, independent of [`to_user`]'s
-/// avatar resolution (which does real, if deterministic, file I/O).
+/// unit-tested directly against [`Row`] fixtures, independent of the pictures.
 fn passes(row: &Row, config: &GreeterConfig) -> bool {
     if !(MIN_UID..=MAX_UID).contains(&row.uid) {
         return false;
@@ -390,90 +460,131 @@ fn passes(row: &Row, config: &GreeterConfig) -> bool {
     true
 }
 
-/// Filters `rows` and resolves each survivor's avatar into a [`User`] (the
-/// filter step is what turns a `Row` into a `User`, and avatar resolution is
-/// how). "Pure" in the sense of no config globals, no network, no D-Bus — even
-/// though [`to_user`] does read the filesystem for icon files and `~/.face`;
-/// that reachable-and-deterministic file I/O is exactly what fixture-based
-/// tests below exercise, by pointing `Row`s at real temp files instead of the
-/// network or the bus.
-fn filter(rows: Vec<Row>, config: &GreeterConfig) -> Vec<User> {
-    rows.into_iter()
-        .filter(|row| passes(row, config))
-        .map(to_user)
-        .collect()
+/// The rows that get a tile.
+fn filter(mut rows: Vec<Row>, config: &GreeterConfig) -> Vec<Row> {
+    rows.retain(|row| passes(row, config));
+    rows
 }
 
-/// Resolves one filtered [`Row`]'s avatar and produces the [`User`] the tile
-/// view reads. Uses `midgard::avatar::Avatar::resolve` exactly as pinned
-/// (config/icon path, then `~/.face`, then initials) — see that function's own
-/// doc comment for the precedence and why it takes a decoder closure rather
-/// than doing the decode itself.
-fn to_user(row: Row) -> User {
-    // Two layers bound the pre-auth avatar read (security review L-2). The
-    // theme's `max_bytes` cap refuses a candidate that
-    // is not a regular file or is over 16 MiB *before* reading a byte, and
-    // bounds the read itself so a file that grows after the stat still
-    // cannot pass. `decode_avatar`'s own `image::Limits` then cap the
-    // decoded dimensions and allocation of whatever did get read.
-    let resolution = Avatar::resolve(
-        row.icon_file.as_deref(),
-        &row.display_name,
-        row.home.as_deref(),
-        Avatar::MAX_BYTES_DEFAULT,
-        decode_avatar,
-    );
-
-    if let Some(failed) = resolution.configured_failed {
-        eprintln!(
-            "modgud: avatar {} for {} could not be loaded — falling back",
-            failed.display(),
-            row.name
-        );
-    }
-
+/// The tile's user, with initials. The picture comes later, from
+/// [`load_pictures`].
+fn to_user(row: &Row) -> User {
     User {
-        name: row.name,
-        display_name: row.display_name,
+        name: row.name.clone(),
+        display_name: row.display_name.clone(),
         uid: row.uid,
-        avatar: resolution.avatar,
+        avatar: Avatar::Initials(initials_from(&row.display_name)),
     }
 }
 
-/// The decoder `Avatar::resolve` calls for each candidate file's bytes.
+/// Loads the picture of each row, one at a time, until all of them together
+/// would take more than `left` bytes. `found` gets each picture with its
+/// user's name, and `log` one line for each picture that is not used.
+fn load_pictures(
+    rows: &[Row],
+    mut left: usize,
+    mut found: impl FnMut(&str, RgbaImage),
+    mut log: impl FnMut(String),
+) {
+    for row in rows {
+        if let Some(picture) = load_picture(row, left, &mut log) {
+            left = left.saturating_sub(picture.as_raw().len());
+            found(&row.name, picture);
+        }
+    }
+}
+
+/// The first usable picture of one user: the `IconFile`, then `~/.face`.
+fn load_picture(row: &Row, left: usize, log: &mut impl FnMut(String)) -> Option<RgbaImage> {
+    let configured = row.icon_file.clone();
+    // accounts-daemon may name `~/.face` as the `IconFile`. Once is enough.
+    let face = row
+        .home
+        .as_ref()
+        .map(|home| home.join(".face"))
+        .filter(|face| Some(face) != configured.as_ref());
+
+    let candidates = [
+        configured.map(|path| (path, true)),
+        face.map(|path| (path, false)),
+    ];
+    for (path, configured) in candidates.into_iter().flatten() {
+        let refused = |reason: &str| {
+            format!(
+                "avatar {} for {} is not used: {reason}",
+                user_wallpaper::reason(path.display()),
+                row.name
+            )
+        };
+        let bytes = match read_picture(&path) {
+            Ok(bytes) => bytes,
+            // Most accounts have no `~/.face`, or one that is closed to the
+            // greeter. That says nothing. A missing `IconFile` does.
+            Err(NotRead::Unavailable(_)) if !configured => continue,
+            Err(NotRead::Unavailable(reason) | NotRead::Refused(reason)) => {
+                log(refused(&reason));
+                continue;
+            }
+        };
+        // A decoder may panic on a damaged file. That costs this picture only.
+        let decoded = std::panic::catch_unwind(|| decode_avatar(bytes))
+            .unwrap_or_else(|_| Err("reading it failed".to_string()));
+        match decoded {
+            Ok(picture) if picture.as_raw().len() <= left => return Some(picture),
+            Ok(_) => {
+                log(refused(
+                    "the pictures of the listed users would take too much memory together",
+                ));
+                return None;
+            }
+            Err(reason) => log(refused(&reason)),
+        }
+    }
+    None
+}
+
+/// Why there are no bytes to decode.
+enum NotRead {
+    /// There is no file, or the greeter may not look at it or read it.
+    Unavailable(String),
+    Refused(String),
+}
+
+impl From<Errno> for NotRead {
+    fn from(err: Errno) -> NotRead {
+        let reason = user_wallpaper::reason(err);
+        match err {
+            Errno::NOENT | Errno::NOTDIR | Errno::ACCESS | Errno::PERM => {
+                NotRead::Unavailable(reason)
+            }
+            // For example links that lead in a circle.
+            _ => NotRead::Refused(reason),
+        }
+    }
+}
+
+/// Reads a picture file of at most [`user_wallpaper::MAX_FILE_BYTES`].
 ///
-/// Deliberately **not** shared with `wallpaper::decode` (that function doesn't
-/// exist yet either — see `wallpaper.rs`'s module doc comment, which
-/// explicitly leaves this choice open): the wallpaper caps at 3840 px because
-/// `ContentFit::Cover` may crop a nearly-4K source, while an avatar is drawn
-/// at a fixed, small on-screen size (`sizes.avatar_lock`, 88 px) no matter how
-/// large the source photo is, so downscaling here happens on every decode, not
-/// just for oversized inputs worth caching. Rolling a second small decode
-/// function reads more clearly than threading a cap parameter through a
-/// wallpaper-shaped API built for a different job.
-///
-/// Same fallback contract as `wallpaper.rs`'s decode path: unreadable bytes,
-/// an unrecognized format, or a decoded zero-width/zero-height image all
-/// return `None` — which `Avatar::resolve` treats as "try the next
-/// candidate," never a panic.
-fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
-    // **L-2** (docs/REVIEW-v0.1.md): explicit limits rather than
-    // `image::load_from_memory`'s inherited `Limits::default()` — see
-    // `AVATAR_DECODE_MAX_DIMENSION`/`AVATAR_DECODE_MAX_ALLOC_BYTES`'s doc
-    // comments. `with_guessed_format` must run before `limits` — it replaces
-    // the reader's format, not its limits — and `decode` consumes the reader,
-    // so `limits` has to be the last builder call before it.
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    // `Limits` is `#[non_exhaustive]`, so it is built from `default()` and
-    // mutated rather than as a struct literal.
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(AVATAR_DECODE_MAX_DIMENSION);
-    limits.max_image_height = Some(AVATAR_DECODE_MAX_DIMENSION);
-    limits.max_alloc = Some(AVATAR_DECODE_MAX_ALLOC_BYTES);
-    reader.limits(limits);
-    let image = reader.decode().ok()?;
+/// Unlike the wallpaper, a symlink is followed: people link `~/.face` to a
+/// photo. The first open only names the file (`O_PATH`), so that a pipe cannot
+/// make the thread wait and a device does nothing.
+fn read_picture(path: &Path) -> Result<Vec<u8>, NotRead> {
+    let found = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+    let stat = rustix::fs::fstat(&found)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(NotRead::Refused("it is not a regular file".to_string()));
+    }
+    if u64::try_from(stat.st_size).map_or(true, |size| size > user_wallpaper::MAX_FILE_BYTES) {
+        return Err(NotRead::Refused(user_wallpaper::too_large()));
+    }
+    let file = user_wallpaper::reopen(&found)?;
+    user_wallpaper::read(file).map_err(NotRead::Refused)
+}
+
+/// Checks and decodes one picture, and scales it to at most
+/// [`AVATAR_MAX_DIMENSION`].
+fn decode_avatar(file: Vec<u8>) -> Result<RgbaImage, String> {
+    let image = user_wallpaper::decode_checked(file, &PICTURE)?;
     let image = if image.width() > AVATAR_MAX_DIMENSION || image.height() > AVATAR_MAX_DIMENSION {
         image.resize(
             AVATAR_MAX_DIMENSION,
@@ -483,13 +594,7 @@ fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
     } else {
         image
     };
-
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    if width == 0 || height == 0 {
-        return None;
-    }
-    Some(Handle::from_rgba(width, height, rgba.into_raw()))
+    Ok(image.to_rgba8())
 }
 
 #[cfg(test)]
@@ -503,6 +608,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::user_wallpaper::tests::encoded;
 
     fn row(name: &str, uid: u32, shell: &str) -> Row {
         Row {
@@ -583,7 +689,7 @@ mod tests {
             row("daemon", 1, "/usr/sbin/nologin"),
         ];
 
-        let users = filter(rows, &config);
+        let users: Vec<User> = filter(rows, &config).iter().map(to_user).collect();
 
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].name, "jordan");
@@ -596,7 +702,7 @@ mod tests {
         let mut account = row("jordan", 1000, "/bin/zsh");
         account.display_name = "Jordan Dunn".to_string();
 
-        let users = filter(vec![account], &config);
+        let users: Vec<User> = filter(vec![account], &config).iter().map(to_user).collect();
 
         assert_eq!(users[0].display_name, "Jordan Dunn");
         assert_eq!(users[0].uid, 1000);
@@ -721,22 +827,20 @@ mod tests {
 
     #[test]
     fn a_small_avatar_decodes_without_scaling() {
-        assert!(decode_avatar(&tiny_png_bytes(2, 2)).is_some());
+        let picture = decode_avatar(tiny_png_bytes(2, 2)).unwrap();
+        assert_eq!(picture.dimensions(), (2, 2));
     }
 
     #[test]
     fn an_oversized_avatar_is_downscaled_to_the_cap() {
-        // `Handle` has no public width/height accessor (same limitation
-        // `wallpaper.rs`'s tests note), so this only proves decoding an
-        // oversized source still produces a handle rather than failing —
-        // `scale_to_cap`-shaped downscaling is exercised directly on
-        // `wallpaper.rs`'s own copy of the same logic.
-        assert!(decode_avatar(&tiny_png_bytes(300, 200)).is_some());
+        // The longer side goes to the cap, and the shape stays.
+        let picture = decode_avatar(tiny_png_bytes(300, 200)).unwrap();
+        assert_eq!(picture.dimensions(), (176, 117));
     }
 
     #[test]
     fn garbage_bytes_fail_to_decode() {
-        assert!(decode_avatar(b"not an image").is_none());
+        assert!(decode_avatar(b"not an image".to_vec()).is_err());
     }
 
     // ---- L-2 (docs/REVIEW-v0.1.md): explicit decode limits --------------
@@ -753,16 +857,284 @@ mod tests {
         // A thin strip — cheap to build (36 KB of pixels) — but wider than
         // the decode-time cap, so this isolates the width/height limit
         // from the allocation limit below.
-        assert!(decode_avatar(&tiny_png_bytes(9_000, 1)).is_none());
+        assert!(decode_avatar(tiny_png_bytes(9_000, 1)).is_err());
     }
 
     #[test]
     fn an_avatar_over_the_decode_allocation_cap_is_rejected() {
-        // 4200x4200 RGBA is ~67 MiB raw — both dimensions stay well under
-        // the width/height cap, isolating the allocation limit — and it is
-        // comfortably under `image`'s stock 512 MiB default, so this would
-        // decode successfully without this decoder's own tighter cap.
-        assert!(decode_avatar(&tiny_png_bytes(4_200, 4_200)).is_none());
+        // 4200x4200 RGBA is ~67 MiB raw, and the sum for it about 141 MiB.
+        // Both dimensions stay well under the width/height cap, so this is the
+        // memory limit alone. It is comfortably under `image`'s stock 512 MiB
+        // default, so it would decode without this decoder's own tighter cap.
+        assert!(decode_avatar(tiny_png_bytes(4_200, 4_200)).is_err());
+    }
+
+    // ---- Crafted files (issue #49) --------------------------------------
+
+    /// One pixel, and code tables that took over 1.3 GB.
+    #[test]
+    fn a_tiny_webp_that_needs_much_memory_is_refused() {
+        let file = crate::hostile_images::webp_with_groups(65_536);
+        assert!(decode_avatar(file).is_err());
+    }
+
+    /// The coefficients of a progressive JPEG are not pixels, so `image`'s
+    /// limit does not count them: 175 KB that took 235 MiB.
+    #[test]
+    fn a_small_jpeg_that_needs_much_memory_is_refused() {
+        let file = crate::hostile_images::progressive_jpeg(4096, 4096, 4, 1);
+        assert!(decode_avatar(file).is_err());
+    }
+
+    /// The size of an ordinary picture of each format, after loading.
+    #[test]
+    fn an_ordinary_picture_of_each_format_loads() {
+        use image::ImageFormat::{Jpeg, Png, WebP};
+        for format in [Jpeg, Png, WebP] {
+            let small = decode_avatar(encoded(20, 10, format)).unwrap();
+            assert_eq!(small.dimensions(), (20, 10), "{format:?}");
+            let large = decode_avatar(encoded(400, 300, format)).unwrap();
+            assert_eq!(large.dimensions(), (176, 132), "{format:?}");
+        }
+    }
+
+    /// The sum comes from the headers, so nothing is decoded here: that takes
+    /// many seconds for each in a debug build.
+    #[test]
+    fn a_photo_of_12_megapixels_is_within_the_memory_limit() {
+        use crate::hostile_images::{chunk, lossy, png_chunk, progressive_jpeg, webp};
+        use image::ImageFormat::{Jpeg, Png, WebP};
+        // 8 bits for each of three colors.
+        let header = [
+            &4032_u32.to_be_bytes()[..],
+            &3024_u32.to_be_bytes(),
+            &[8, 2, 0, 0, 0],
+        ]
+        .concat();
+        let png = [
+            b"\x89PNG\r\n\x1a\n".to_vec(),
+            png_chunk(b"IHDR", &header),
+            png_chunk(b"IEND", &[]),
+        ]
+        .concat();
+        for (format, file) in [
+            // Full color and in several scans, which needs the most.
+            (Jpeg, progressive_jpeg(4032, 3024, 3, 1)),
+            (Png, png),
+            (WebP, webp(&[chunk(b"VP8 ", &lossy(4032, 3024))])),
+        ] {
+            let sifted = crate::image_sieve::sift(
+                format,
+                &file,
+                PICTURE.max_side,
+                PICTURE.max_memory,
+                PICTURE.scaling,
+            )
+            .unwrap();
+            let memory = sifted.memory;
+            assert!(memory <= PICTURE.max_memory, "{format:?}: {memory}");
+        }
+    }
+
+    // ---- load_pictures() ------------------------------------------------
+
+    /// A made-up home folder with an icon file next to it.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Home {
+            let dir = std::env::temp_dir()
+                .join(format!("modgud-test-home-{}-{name}", std::process::id()));
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::create_dir_all(&dir).unwrap();
+            Home(dir)
+        }
+
+        fn face(&self) -> PathBuf {
+            self.0.join(".face")
+        }
+
+        fn icon(&self) -> PathBuf {
+            self.0.join("icon")
+        }
+
+        /// An account with this home and, if `icon` is set, this `IconFile`.
+        fn row(&self, name: &str, icon: Option<PathBuf>) -> Row {
+            let mut row = row(name, 1000, "/bin/bash");
+            row.home = Some(self.0.clone());
+            row.icon_file = icon;
+            row
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    /// A loaded picture: the user's name, and the width and height.
+    type Shown = (String, (u32, u32));
+
+    /// The pictures that load, and the log lines.
+    fn load(rows: &[Row], budget: usize) -> (Vec<Shown>, Vec<String>) {
+        let (mut pictures, mut lines) = (Vec::new(), Vec::new());
+        load_pictures(
+            rows,
+            budget,
+            |name, picture| pictures.push((name.to_string(), picture.dimensions())),
+            |line| lines.push(line),
+        );
+        (pictures, lines)
+    }
+
+    fn crafted_files() -> [Vec<u8>; 2] {
+        [
+            crate::hostile_images::webp_with_groups(65_536),
+            crate::hostile_images::progressive_jpeg(4096, 4096, 4, 1),
+        ]
+    }
+
+    #[test]
+    fn a_refused_face_gives_no_picture_and_one_line() {
+        let home = Home::new("refused-face");
+        for file in crafted_files().into_iter().chain([b"junk".to_vec()]) {
+            std::fs::write(home.face(), file).unwrap();
+            let (pictures, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+            assert!(pictures.is_empty());
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains(".face for ada"), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_icon_file_falls_back_to_the_face() {
+        let home = Home::new("refused-icon");
+        std::fs::write(home.face(), tiny_png_bytes(2, 3)).unwrap();
+        for file in crafted_files() {
+            std::fs::write(home.icon(), file).unwrap();
+            let rows = [home.row("ada", Some(home.icon()))];
+            let (pictures, lines) = load(&rows, ALL_PICTURES_MAX_BYTES);
+            assert_eq!(pictures, [("ada".to_string(), (2, 3))]);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn the_face_as_the_icon_file_is_read_once() {
+        let home = Home::new("face-as-icon");
+        std::fs::write(home.face(), b"junk").unwrap();
+        let (_, lines) = load(
+            &[home.row("ada", Some(home.face()))],
+            ALL_PICTURES_MAX_BYTES,
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn a_missing_face_says_nothing_and_a_missing_icon_file_says_so() {
+        let home = Home::new("missing");
+        let (_, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+        assert_eq!(lines, Vec::<String>::new());
+        let rows = [home.row("ada", Some(home.icon()))];
+        let (_, lines) = load(&rows, ALL_PICTURES_MAX_BYTES);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    /// Needs a user that file modes apply to, so not root.
+    #[test]
+    fn a_face_that_the_greeter_may_not_read_says_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new("closed");
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+        std::fs::set_permissions(home.face(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (pictures, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+        assert!(pictures.is_empty());
+        assert_eq!(lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_face_that_links_in_a_circle_gives_one_line() {
+        let home = Home::new("circle");
+        std::os::unix::fs::symlink(home.face(), home.face()).unwrap();
+        let (_, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn a_linked_face_is_followed() {
+        let home = Home::new("linked");
+        std::fs::write(home.icon(), tiny_png_bytes(2, 2)).unwrap();
+        std::os::unix::fs::symlink(home.icon(), home.face()).unwrap();
+        let (pictures, _) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+        assert_eq!(pictures.len(), 1);
+    }
+
+    /// An ordinary open of a pipe waits for somebody to write to it.
+    #[test]
+    fn a_pipe_as_the_face_is_refused_without_waiting() {
+        let home = Home::new("pipe");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            home.face(),
+            FileType::Fifo,
+            Mode::RUSR | Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let rows = [home.row("ada", None)];
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(load(&rows, ALL_PICTURES_MAX_BYTES)));
+        // Far longer than it can take, so that a busy machine does not fail.
+        let (pictures, lines) = answer
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the pipe was opened and nothing writes to it");
+        assert!(pictures.is_empty());
+        assert!(lines[0].contains("not a regular file"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_face_over_the_file_limit_is_refused() {
+        let home = Home::new("large");
+        let file = std::fs::File::create(home.face()).unwrap();
+        file.set_len(user_wallpaper::MAX_FILE_BYTES + 1).unwrap();
+        let (_, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
+        assert!(lines[0].contains("over 16 MiB"), "{lines:?}");
+    }
+
+    /// The tiles must not wait for a file.
+    #[tokio::test]
+    async fn the_users_are_listed_before_their_pictures() {
+        use iced::futures::StreamExt;
+        let home = Home::new("order");
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+        let rows = vec![home.row("ada", None)];
+        let steps = iced::stream::channel(1, async move |steps| {
+            report(rows, &GreeterConfig::default(), steps).await;
+        });
+
+        let steps: Vec<Discovered> = steps.collect().await;
+
+        match steps.as_slice() {
+            [Discovered::Listed(roster), Discovered::Picture(name, _)] => {
+                assert!(matches!(roster.users[0].avatar, Avatar::Initials(_)));
+                assert_eq!(name, "ada");
+            }
+            _ => panic!("the list and then one picture, not {} steps", steps.len()),
+        }
+    }
+
+    /// Each 10 x 10 picture takes 400 bytes.
+    #[test]
+    fn pictures_past_the_total_for_all_users_are_left_out() {
+        let home = Home::new("total");
+        std::fs::write(home.face(), tiny_png_bytes(10, 10)).unwrap();
+        let rows = ["ada", "bob", "cy"].map(|name| home.row(name, None));
+        let (pictures, lines) = load(&rows, 800);
+        let names: Vec<_> = pictures.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["ada", "bob"]);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("for cy"), "{lines:?}");
     }
 
     // ---- Roster/User Debug redaction --------------------------------------

@@ -143,7 +143,7 @@ use modules::battery::Battery;
 use modules::clock::Clock;
 use modules::keyboard::Keyboard;
 use modules::reveal::{Effect, RequestId, Reveal};
-use modules::users::Roster;
+use modules::users::{Discovered, Roster};
 use user_wallpaper::Progress;
 
 mod backdrop;
@@ -333,15 +333,15 @@ impl Greeter {
             Message::BackendConnected(result.map(|backend| Arc::new(backend) as Arc<dyn Backend>))
         });
 
-        // `modules::users::discover` takes `&GreeterConfig` (see that
-        // function's doc comment) but this `Task`'s future must be
-        // `'static` — it outlives `boot`'s own stack frame — so a clone is
-        // moved into the async block and borrowed from inside it, rather
-        // than trying to borrow `config` itself across the `await`.
-        let users_config = config.clone();
-        let users_task = Task::perform(
-            async move { modules::users::discover(&users_config).await },
-            Message::UsersLoaded,
+        // The list of users first, then one message for each profile picture
+        // (`modules::users::discover`). The stream outlives `boot`'s own stack
+        // frame, so it gets its own copy of the config.
+        let users_task = Task::run(
+            modules::users::discover(config.clone()),
+            |step| match step {
+                Discovered::Listed(roster) => Message::UsersLoaded(roster),
+                Discovered::Picture(name, picture) => Message::PictureLoaded(name, picture),
+            },
         );
 
         // Two clocks, deliberately: `Instant` for every timeout in the
@@ -454,12 +454,18 @@ impl Greeter {
                 Task::none()
             }
 
-            // `modules::users::discover`'s `Task` resolved. No partial
+            // `modules::users::discover` has the list. No partial
             // update — the whole roster is replaced, same shape as
             // `WallpaperLoaded`/`BackendConnected`.
             Message::UsersLoaded(roster) => {
                 self.reveal.set_users(roster);
                 self.follow_selection()
+            }
+
+            // One profile picture, some time after the list.
+            Message::PictureLoaded(name, picture) => {
+                self.reveal.set_picture(&name, picture);
+                Task::none()
             }
 
             // The caps-lock heuristic and the layout name. `Keyboard::
@@ -880,11 +886,13 @@ enum Message {
     /// `async fn`, for `dyn`-compatibility), which is exactly why this
     /// enum's `Debug` is hand-written instead of derived.
     BackendConnected(Result<Arc<dyn Backend>, String>),
-    /// `modules::users::discover`'s `Task` resolved. `Roster`'s own `Debug`
+    /// `modules::users::discover` has the list. `Roster`'s own `Debug`
     /// is hand-written too (names only, no avatar pixel data) — see
     /// `modules/users.rs`'s doc comment on why `Avatar` has no `Debug` at
     /// all.
     UsersLoaded(Roster),
+    /// The profile picture of the user with this name has been decoded.
+    PictureLoaded(String, iced::widget::image::Handle),
     /// The reveal flow's own message (`modules::reveal::Message`). **This
     /// is the variant that can carry a password**, which is why the `Debug`
     /// impl below delegates to that enum's own redacting one rather than
@@ -920,6 +928,7 @@ impl std::fmt::Debug for Message {
             Message::BackendConnected(Ok(_)) => f.write_str("BackendConnected(Ok(..))"),
             Message::BackendConnected(Err(err)) => write!(f, "BackendConnected(Err({err:?}))"),
             Message::UsersLoaded(roster) => write!(f, "UsersLoaded({roster:?})"),
+            Message::PictureLoaded(name, _) => write!(f, "PictureLoaded({name:?}, ..)"),
             // Delegates to `reveal::Message`'s hand-written, redacting
             // `Debug` — see that impl. Two layers, so neither one alone is
             // load-bearing for keeping a password out of the journal.
