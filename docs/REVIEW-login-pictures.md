@@ -28,7 +28,7 @@ others can wait.
 | # | Severity | Label | Title | Confirmed by |
 |---|---|---|---|---|
 | M-1 | Medium | **fix before release** | One user's pictures can use up the memory of a small machine and end the login screen each time | run in part, rest read |
-| L-1 | Low | should-fix | The machine's wallpaper is loaded without the limits that users' pictures have | run |
+| L-1 | Low | **fixed** ([#63](https://github.com/MidgardDesktop/modgud/issues/63)) | The machine's wallpaper is loaded without the limits that users' pictures have | run |
 | L-2 | Low | should-fix | A link at `~/.face` shows a picture that only the greeter may read | run |
 | L-3 | Low | should-fix | With the user list hidden, a typed name still shows whether the account exists | run |
 | L-4 | Low | should-fix | A profile picture on a file system that never answers keeps the greeter from ending | run in part, rest read |
@@ -101,6 +101,11 @@ result was between 635 and 1296 MiB. The upper bound is the machine's wallpaper 
 plus the 688 MiB that the two limits for users' files allow; at most 8 MiB of finished
 pictures can come on top. It was not reached.
 
+*Since the fix for L-1*, the machine's wallpaper takes at most 640 MiB, so the bound for
+every machine is 1328 MiB: that and the 688 MiB. A 7680 x 7680 color image of the
+machine's own is refused, so its rows no longer happen. The paragraph below was true at the reviewed
+commit.
+
 **There is no bound for every machine**, because the machine's wallpaper has no limit
 (L-1): one file of 990 KB takes 1454 MiB alone. The 688 MiB in `docs/ARCHITECTURE.md`
 for a wallpaper and a picture is correct for those two, but it leaves that image out.
@@ -157,7 +162,13 @@ selects them. The profile pictures of all listed users load at every start.
 
 ### L-1: the machine's wallpaper is loaded without limits
 
-**Low. Should-fix.**
+**Low. Fixed** in [#63](https://github.com/MidgardDesktop/modgud/issues/63). The file
+is now opened as a profile picture is and decoded with `decode_checked`, with limits of
+its own: 128 MiB for the file, 16384 pixels for a side, and 640 MiB for the whole load.
+The 13000 x 13000 JPEG below is refused after 3 MiB, and a pipe at once. The `image`
+crate is built with three formats. `docs/ARCHITECTURE.md`, "The machine's wallpaper", has
+the rules. There is still no time limit, because the load holds nothing up. The rest of
+this section describes the code at the reviewed commit.
 
 **Where:** `src/wallpaper.rs:112` (`metadata`), `:137` (`read`), `:148`
 (`load_from_memory`), `:265` (`resize`); `Cargo.toml:109` (`image` with its default

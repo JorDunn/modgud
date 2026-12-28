@@ -33,7 +33,7 @@ Binding. Each row is the current behavior.
 | Power | Shut down, restart and suspend through logind on the system bus, always with `interactive = false`. A polkit rule in `contrib/` allows them for the `greeter` user. Each needs a second activation between 250 ms and 3 s after the first. The theme's focus ring shows on the button that Enter would press, so only while picking a user. |
 | Battery | Shown when a battery is present: glyph and percentage, in the accent text color while charging. |
 | Temperature | Not shown, as the [style guide](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md) asks. Outdoor temperature would need a network call from the login screen. |
-| Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. Over it comes the wallpaper of the selected user, if that user shares one: see "Login wallpapers". The scrim is `LockRest` at rest and `LockAwake` otherwise. A second band lies over it at the top edge (`widget::top_scrim`), at rest and awake, so that the power icons show over any wallpaper. It is under the clock, the rest of the content and the icons, and takes no input. |
+| Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. JPEG, PNG or WebP, with limits: see "The machine's wallpaper". Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. Over it comes the wallpaper of the selected user, if that user shares one: see "Login wallpapers". The scrim is `LockRest` at rest and `LockAwake` otherwise. A second band lies over it at the top edge (`widget::top_scrim`), at rest and awake, so that the power icons show over any wallpaper. It is under the clock, the rest of the content and the icons, and takes no input. |
 | Config | The `[greeter]` table of `midgard/config.toml` in the system config folders (`$XDG_CONFIG_DIRS`, `/etc/xdg` by default), found and parsed by `midgard-config`. The first file that exists is used; files are not merged. A user's own folders are never read. Read once at start. A file that cannot be read or is not valid TOML gives one warning and the default settings; a bad value gives one warning and costs only that setting. Never a failure to start. The older `/etc/xdg/midgard/greeter.toml` is not read, and gives one warning while it is there. |
 | State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
@@ -54,9 +54,10 @@ src/
 ├── config.rs           # [greeter] in config.toml → GreeterConfig
 ├── backend.rs          # Backend trait, Step, Password; FakeBackend for tests
 ├── greetd.rs           # GreetdBackend: the socket at $GREETD_SOCK
-├── wallpaper.rs        # the machine's image: decode, downscale, cache under the state folder
+├── wallpaper.rs        # the machine's image: its limits, downscale, cache under the state folder
 ├── user_wallpaper.rs   # a user's own image: hostile input, opened and decoded with limits;
-│                       # its checked decoder serves the profile pictures too
+│                       # its checked decoder serves the profile pictures and the
+│                       # machine's image too
 ├── image_sieve.rs      # rebuilds a user's image with the picture only, and adds up the memory
 ├── vp8l.rs             # the same sum for lossless WebP, from its bit stream
 ├── backdrop.rs         # which image shows, one load at a time, and the fade
@@ -300,7 +301,60 @@ Binding. A change that breaks one of these is a security defect.
 
 9.  **A user's image is hostile input.** Every rule in the reader's half of
     "Login wallpapers" holds for every file, and every rule in "Profile
-    pictures", before anybody has logged in.
+    pictures", before anybody has logged in. The machine's own image goes
+    through the same decoder, because the config can name a file that a user
+    can write.
+
+## The machine's wallpaper
+
+Binding. This is the file that `wallpaper` in the config names, or
+`/usr/share/midgard/wallpaper.png`. By default only root can write it, but the
+config can name any file, so it is checked as a user's file is.
+
+-   **Opening.** As for a profile picture: a symlink is followed, because
+    administrators link to an image, and the owner does not matter. Only a
+    regular file of at most 128 MiB is read, so a pipe, a device or a folder is
+    refused at once.
+-   **Decoding.** The picture goes through `decode_checked` in
+    `user_wallpaper.rs`, so everything under "What the reader does" about
+    formats, decoding and one file for two readers holds.
+-   **Limits.** Sides up to 16384 pixels, and 640 MiB for the whole load,
+    checked before a decoder starts. The `image` crate is also told to allow
+    320 MiB of decoded pixels, which only counts if the sum is wrong.
+    -   *Why 640 MiB.* It takes every 7680 x 4320 JPEG or PNG with 8 bits for
+        each channel, even with a file of 128 MiB. A PNG of that size with 16
+        bits fits with a file of up to about 60 MiB. The sides are long enough
+        for one image across several monitors, such as 11520 x 2160.
+    -   *Scaling counts too.* The picture is scaled to at most 3840 pixels with a
+        better filter than a user's. For 7680 x 4320 that filter takes 316 MiB
+        next to the decoded pixels. `scaling_bytes` works it out from the sides.
+    -   *What is refused.* A color image of 7680 x 7680 is over the limit in every
+        format. The largest squares are about 6680 pixels as a color JPEG, and
+        6270 as a PNG or as a WebP with alpha, with small files. A larger file
+        takes away from that. A JPEG or a PNG with 8 bits of 5000 x 5000 fits
+        with a file of any size that is read.
+    -   *Measured* on x86-64 in a release build, under a limit of 2 GiB without
+        swap, as the highest resident memory of a new process less what it had
+        before. The command is at `measure_the_memory` in `wallpaper.rs`, and a
+        test in the gate does the same with small pictures.
+
+        | File | Sum | Took |
+        |---|---|---|
+        | JPEG, progressive, 7680 x 4320 | 419 MiB | 374 MiB |
+        | PNG of noise, 7680 x 4320, 95 MiB | 545 MiB | 373 MiB |
+        | PNG with 16 bits and alpha, 7680 x 4320 | 578 MiB | 571 MiB |
+        | JPEG, progressive, 6681 x 6681 | 639 MiB | 563 MiB |
+        | PNG with alpha, 6270 x 6270 | 638 MiB | 575 MiB |
+        | WebP with alpha, 6277 x 6277 | 639 MiB | 579 MiB |
+        | JPEG, progressive, 13000 x 13000, 967 KiB | refused | 3 MiB |
+
+-   **The cache.** The scaled pixels are kept in the state folder, with a key from
+    the path, the time stamp and the size of the file that was opened. An
+    unchanged file is not decoded again, and not even read.
+-   **Refused.** The plain background shows, and the log gets one line with the
+    reason. Only a missing file at the default path says nothing.
+-   **Time.** The load has a thread of its own, and no login waits for it. A file
+    on a file system that never answers costs only this image.
 
 ## Profile pictures
 
@@ -331,7 +385,8 @@ anybody has logged in.
 -   **Next to a wallpaper.** The pictures load while the wallpaper of the
     preselected user does. In the worst case one picture load, up to 128 MiB,
     comes on top of the wallpaper's 560 MiB. The two do not take turns, so that
-    a slow wallpaper cannot hold the pictures back.
+    a slow wallpaper cannot hold the pictures back. The machine's wallpaper loads
+    at the same time, with up to 640 MiB more when it is not in the cache.
 -   **Refused.** The initials stay, the next of the two files is tried, and the
     log gets one line for the refused one. A missing or closed `~/.face` is the
     usual case and says nothing.
@@ -460,7 +515,8 @@ file shows at the next selection or the next start.
         pictures"), and that figure does not have it.
     -   The sums follow the code of the decoders in `Cargo.lock`. After an
         update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again, and
-        run `damage_files` in `image_sieve.rs` with a high number of files.
+        run `damage_files` in `image_sieve.rs` with a high number of files. The
+        sum for the machine's wallpaper also follows `resize` in `image`.
 -   **Time.** A load runs on its own thread, and the login never waits for it.
     One load runs at a time. A thread cannot be stopped, so one that takes over
     10 seconds is given up but keeps its place until it has really ended. Its
@@ -554,8 +610,7 @@ file shows at the next selection or the next start.
     [security review](REVIEW-login-pictures.md) of the machine's wallpaper, the login
     wallpapers and the profile pictures found no way past the login. One finding
     should be fixed before a release: on a machine with about 2 GB of memory or less,
-    one user's pictures can end the greeter at every start (M-1). Also open: the machine's
-    wallpaper has no limits (L-1), a link at `~/.face` can show a picture that only
+    one user's pictures can end the greeter at every start (M-1). Also open: a link at `~/.face` can show a picture that only
     the greeter may read (L-2), a typed name shows whether an account exists when
     the list is hidden (L-3), a file system that never answers can delay the
     handoff (L-4), and three notes (I-1 to I-3).

@@ -518,7 +518,7 @@ impl Greeter {
                 let id = picture.id();
                 // An error means that the picture cannot be drawn. It then
                 // shows nothing, whether its fade starts or not.
-                image::allocate(picture).map(move |_| Message::WallpaperUploaded(id))
+                iced_runtime::image::allocate(picture).map(move |_| Message::WallpaperUploaded(id))
             }
         }
     }

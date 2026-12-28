@@ -313,11 +313,12 @@ The config key `wallpaper` names the path to the background image. Its
 default is `/usr/share/midgard/wallpaper.png`. Modgud ships no image there,
 and the theme's plain background is the intended default. To add an image,
 install it at that path, or set this key to its path. The `greeter` user must
-be able to read the file.
+be able to read the file. See "The wallpaper note" below for the formats and
+sizes.
 
-On a missing or unreadable file, Modgud falls back to the plain background
-color, never to an error screen. Modgud also writes a warning to its log. A
-missing file at the default path gives no warning when your config does not
+When the file is missing or Modgud cannot use it, Modgud falls back to the plain
+background color, never to an error screen. Modgud also writes a warning to its
+log, with the reason. A missing file at the default path gives no warning when your config does not
 set `wallpaper`.
 
 The config key `session-command` names the command Modgud hands to
@@ -427,6 +428,21 @@ and each lock.
 Put your image file's path in `wallpaper`, in the `[greeter]` table of
 `config.toml`. Put that same file's path in the matching setting, in the lock
 screen's own config.
+
+The image is a JPEG, PNG or WebP file. Other formats, such as GIF, BMP and TIFF,
+do not work. The limits are:
+
+- The file is at most 128 MiB.
+- Each side is at most 16384 pixels.
+- Loading it takes at most 640 MiB of memory. Any JPEG or PNG of 7680 x 4320
+  pixels with 8 bits for each color fits, and so does a square one of 5000 x 5000.
+  A color image of 7680 x 7680 does not.
+
+The path may be a link to the image, but not a pipe, a device or a folder.
+
+Only root should be able to write this file and the folder it is in. If you name
+a file that an ordinary user can write, that user chooses what everybody sees on
+the login screen.
 
 ### Each user's own wallpaper
 
