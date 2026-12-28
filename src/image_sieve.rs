@@ -77,14 +77,14 @@ impl Sifted {
 
 /// Prepares a JPEG, PNG or WebP file in which no side may be over `max_side`.
 /// `max_memory` only ends the count early: compare [`Sifted::memory`] with it.
-/// `scaling` is the most that the caller takes to make its smaller picture,
-/// next to the decoded pixels.
+/// `scaling` gives the most that the caller takes to make its smaller picture
+/// from one of this width and height, next to the decoded pixels.
 pub fn sift(
     format: ImageFormat,
     file: &[u8],
     max_side: u32,
     max_memory: u64,
-    scaling: u64,
+    scaling: fn(u32, u32) -> u64,
 ) -> Result<Sifted, String> {
     let mut sifted = match format {
         ImageFormat::Jpeg => jpeg(file, max_side),
@@ -95,7 +95,8 @@ pub fn sift(
     // The decoder has ended when the caller scales the pixels, so only the
     // larger of what each needs counts. At least the size of the pixels counts,
     // because the wallpaper's smaller copy may be as large as they are.
-    let after = sifted.picture.max(scaling);
+    let (width, height) = sifted.size;
+    let after = sifted.picture.max(scaling(width, height));
     sifted.memory =
         sifted.bytes.len() as u64 + sifted.picture + sifted.working.max(after) + SMALL_BYTES;
     Ok(sifted)
@@ -601,7 +602,7 @@ fn push_chunk(bytes: &mut Vec<u8>, name: &[u8; 4], content: &[u8]) -> Result<(),
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     // Test code, not a runtime path; see `main.rs`'s test module.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -619,7 +620,7 @@ mod tests {
     use std::time::Instant;
 
     fn sifted(format: ImageFormat, file: &[u8]) -> Result<Sifted, String> {
-        sift(format, file, MAX_SIDE, MAX_MEMORY, SCALING_BYTES)
+        sift(format, file, MAX_SIDE, MAX_MEMORY, |_, _| SCALING_BYTES)
     }
 
     // ---- What is left out ------------------------------------------------
@@ -954,10 +955,11 @@ mod tests {
     }
 
     /// Runs a test that needs a process of its own, and gives what it printed.
-    fn alone(test: &str, settings: &[(&str, &str)]) -> String {
+    /// `test` is its full name.
+    pub fn alone(test: &str, settings: &[(&str, &str)]) -> String {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "--nocapture"])
-            .arg(format!("image_sieve::tests::{test}"))
+            .arg(test)
             .env_remove("MODGUD_IMAGES")
             .envs(settings.iter().copied())
             .output()
@@ -971,7 +973,7 @@ mod tests {
     /// decoder finds the picture that was counted and takes no more than that.
     #[test]
     fn a_damaged_file_is_read_in_one_way() {
-        let said = alone("damage_files", &[]);
+        let said = alone("image_sieve::tests::damage_files", &[]);
         assert!(said.contains("6000 files"), "{said}");
     }
 
@@ -1002,7 +1004,7 @@ mod tests {
     }
 
     /// The alpha is a lossless picture of its own.
-    fn webp_with_alpha(side: u32, groups: u32) -> Vec<u8> {
+    pub fn webp_with_alpha(side: u32, groups: u32) -> Vec<u8> {
         let image = finish_with_groups(&mut Default::default(), groups);
         let [low, high, ..] = (side - 1).to_le_bytes();
         webp(&[
@@ -1050,7 +1052,7 @@ mod tests {
     }
 
     /// The memory of this process in KiB, now or at its highest.
-    fn memory(name: &str) -> u64 {
+    pub fn memory(name: &str) -> u64 {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         let line = status.lines().find(|line| line.starts_with(name)).unwrap();
         line.split_whitespace().nth(1).unwrap().parse().unwrap()
@@ -1106,7 +1108,10 @@ mod tests {
     /// make the sums wrong without anybody noticing.
     #[test]
     fn no_decoder_takes_more_than_the_sum() {
-        let said = alone("measure_the_memory", &[("MODGUD_SMALL", "1")]);
+        let said = alone(
+            "image_sieve::tests::measure_the_memory",
+            &[("MODGUD_SMALL", "1")],
+        );
         assert_eq!(said.matches(", accepted").count(), 7, "{said}");
     }
 }

@@ -41,11 +41,10 @@ use iced::futures::{SinkExt, Stream};
 use iced::widget::image::Handle;
 use image::RgbaImage;
 use midgard::avatar::{initials_from, Avatar};
-use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use crate::config::GreeterConfig;
-use crate::user_wallpaper::{self, Bounds};
+use crate::user_wallpaper::{self, Bounds, NotUsed};
 
 /// uid range §7 tiles are drawn from (`docs/ARCHITECTURE.md`, "Decisions",
 /// Users row).
@@ -83,7 +82,7 @@ const PICTURE: Bounds = Bounds {
     max_side: 8192,
     max_memory: 128 * 1024 * 1024,
     max_pixels: 64 * 1024 * 1024,
-    scaling: 16 * AVATAR_MAX_DIMENSION as u64 * 8192,
+    scaling: |_, _| 16 * AVATAR_MAX_DIMENSION as u64 * 8192,
 };
 
 /// The most that the pictures of all listed users may take together. They are
@@ -550,8 +549,12 @@ enum NotRead {
     Refused(String),
 }
 
-impl From<Errno> for NotRead {
-    fn from(err: Errno) -> NotRead {
+impl From<NotUsed> for NotRead {
+    fn from(why: NotUsed) -> NotRead {
+        let err = match why {
+            NotUsed::Failed(err) => err,
+            NotUsed::Refused(reason) => return NotRead::Refused(reason),
+        };
         let reason = user_wallpaper::reason(err);
         match err {
             Errno::NOENT | Errno::NOTDIR | Errno::ACCESS | Errno::PERM => {
@@ -563,22 +566,11 @@ impl From<Errno> for NotRead {
     }
 }
 
-/// Reads a picture file of at most [`user_wallpaper::MAX_FILE_BYTES`].
-///
-/// Unlike the wallpaper, a symlink is followed: people link `~/.face` to a
-/// photo. The first open only names the file (`O_PATH`), so that a pipe cannot
-/// make the thread wait and a device does nothing.
+/// Reads a picture file of at most [`user_wallpaper::MAX_FILE_BYTES`]. A link
+/// is followed; see [`user_wallpaper::open_linked`].
 fn read_picture(path: &Path) -> Result<Vec<u8>, NotRead> {
-    let found = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
-    let stat = rustix::fs::fstat(&found)?;
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(NotRead::Refused("it is not a regular file".to_string()));
-    }
-    if u64::try_from(stat.st_size).map_or(true, |size| size > user_wallpaper::MAX_FILE_BYTES) {
-        return Err(NotRead::Refused(user_wallpaper::too_large()));
-    }
-    let file = user_wallpaper::reopen(&found)?;
-    user_wallpaper::read(file).map_err(NotRead::Refused)
+    let file = user_wallpaper::open_linked(path, user_wallpaper::MAX_FILE_BYTES)?;
+    user_wallpaper::read(file, user_wallpaper::MAX_FILE_BYTES).map_err(NotRead::Refused)
 }
 
 /// Checks and decodes one picture, and scales it to at most
@@ -609,6 +601,7 @@ mod tests {
 
     use super::*;
     use crate::user_wallpaper::tests::encoded;
+    use rustix::fs::{FileType, Mode};
 
     fn row(name: &str, uid: u32, shell: &str) -> Row {
         Row {

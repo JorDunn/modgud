@@ -45,10 +45,11 @@ use iced::futures::{SinkExt, Stream};
 use iced::widget::image::Handle;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags};
+use rustix::io::Errno;
 
-use crate::image_sieve::{sift, too_much_memory};
+use crate::image_sieve::{sift, too_much_memory, Sifted};
 use crate::modules::users::PICTURE_THREAD;
-use crate::wallpaper::{on_a_thread, MAX_DIMENSION};
+use crate::wallpaper::{on_a_thread, MACHINE_THREAD, MAX_DIMENSION};
 
 /// The file's fixed name in the user's folder. It has no extension, because
 /// the content alone says which format it is.
@@ -95,7 +96,7 @@ pub type Loaded = Result<Handle, String>;
 /// Loads the wallpaper of the user `uid` from its folder below `dir`.
 pub fn load(dir: &Path, uid: u32) -> Loaded {
     let file = open(dir, uid)?;
-    let bytes = read(file)?;
+    let bytes = read(file, MAX_FILE_BYTES)?;
     decode(bytes)
 }
 
@@ -136,15 +137,18 @@ fn steps(
     })
 }
 
-/// Keeps a panic on a thread that decodes a user's file out of the log: the
-/// wallpaper's, and the profile pictures'. Such a file may be able to make a
-/// decoder panic, and the log has its own line about the file then. Every other
-/// panic is reported as before.
+/// Keeps a panic on a thread that decodes a picture out of the log: a user's
+/// wallpaper, the profile pictures and the machine's wallpaper. Such a file may
+/// be able to make a decoder panic, and the log has its own line about the file
+/// then. Every other panic is reported as before.
 pub fn silence_decoder_panics() {
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic| {
         let name = std::thread::current().name().map(str::to_owned);
-        if !matches!(name.as_deref(), Some(THREAD | PICTURE_THREAD)) {
+        if !matches!(
+            name.as_deref(),
+            Some(THREAD | PICTURE_THREAD | MACHINE_THREAD)
+        ) {
             report(panic);
         }
     }));
@@ -170,20 +174,56 @@ fn open(dir: &Path, uid: u32) -> Result<std::fs::File, String> {
 
     let stat = rustix::fs::fstat(&found).map_err(reason)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err("it is not a regular file".to_string());
+        return Err(not_regular());
     }
     if stat.st_uid != uid {
         return Err(format!("it belongs to user {}", stat.st_uid));
     }
     if u64::try_from(stat.st_size).map_or(true, |size| size > MAX_FILE_BYTES) {
-        return Err(too_large());
+        return Err(too_large(MAX_FILE_BYTES));
     }
 
     reopen(&found).map_err(reason)
 }
 
+/// Why a file from [`open_linked`] is not used. The callers log the two kinds
+/// in different ways: a file that is not there is often no mistake.
+#[derive(Debug)]
+pub enum NotUsed {
+    /// The system did not give the file, for example because there is none.
+    Failed(Errno),
+    /// The file is there, and is not one that may be read or decoded.
+    Refused(String),
+}
+
+// With this, `?` turns an error of the system into the first kind.
+impl From<Errno> for NotUsed {
+    fn from(err: Errno) -> NotUsed {
+        NotUsed::Failed(err)
+    }
+}
+
+/// Opens a regular file of at most `max_file` bytes, for a profile picture or
+/// the machine's wallpaper.
+///
+/// Unlike [`open`], this follows a symlink: people link `~/.face` to a photo,
+/// and administrators link the wallpaper to an image. The first open only names
+/// the file (`O_PATH`), so that a pipe cannot make the thread wait and a device
+/// does nothing.
+pub fn open_linked(path: &Path, max_file: u64) -> Result<std::fs::File, NotUsed> {
+    let found = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+    let stat = rustix::fs::fstat(&found)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(NotUsed::Refused(not_regular()));
+    }
+    if u64::try_from(stat.st_size).map_or(true, |size| size > max_file) {
+        return Err(NotUsed::Refused(too_large(max_file)));
+    }
+    Ok(reopen(&found)?)
+}
+
 /// Opens for reading the very file that `found`, an `O_PATH` handle, names.
-pub fn reopen(found: &impl AsRawFd) -> rustix::io::Result<std::fs::File> {
+fn reopen(found: &impl AsRawFd) -> rustix::io::Result<std::fs::File> {
     // The entry in `/proc` leads to the very file that `found` names, whatever
     // is at its path by now. `NONBLOCK` is for a file lease: its owner can use
     // one to make an ordinary open wait.
@@ -196,13 +236,13 @@ pub fn reopen(found: &impl AsRawFd) -> rustix::io::Result<std::fs::File> {
 }
 
 /// Reads all of `file`, but never more than one byte over the limit.
-pub fn read(file: impl Read) -> Result<Vec<u8>, String> {
+pub fn read(file: impl Read, max_file: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
+    file.take(max_file.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(reason)?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(too_large());
+    if bytes.len() as u64 > max_file {
+        return Err(too_large(max_file));
     }
     Ok(bytes)
 }
@@ -215,15 +255,16 @@ pub struct Bounds {
     pub max_memory: u64,
     /// The most memory that the decoded pixels may take.
     pub max_pixels: u64,
-    /// What the caller takes to scale the pixels down.
-    pub scaling: u64,
+    /// The most that the caller takes to scale down a picture of this width
+    /// and height.
+    pub scaling: fn(u32, u32) -> u64,
 }
 
 const WALLPAPER: Bounds = Bounds {
     max_side: MAX_SIDE,
     max_memory: MAX_MEMORY,
     max_pixels: MAX_PIXEL_BYTES,
-    scaling: SCALING_BYTES,
+    scaling: |_, _| SCALING_BYTES,
 };
 
 /// Takes the file by value, so that it is gone before the decoder starts.
@@ -233,10 +274,26 @@ pub fn decode(file: Vec<u8>) -> Loaded {
     Ok(Handle::from_rgba(width, height, pixels.into_raw()))
 }
 
-/// The one way from a user's file to a decoder: `image_sieve.rs` first, then
-/// the decoder on the file that it built. The wallpapers and the profile
-/// pictures in `modules/users.rs` both come through here.
+/// The one way from a file to a decoder: `image_sieve.rs` first, then the
+/// decoder on the file that it built. The users' wallpapers, the profile
+/// pictures in `modules/users.rs` and the machine's own wallpaper in
+/// `wallpaper.rs` all come through here.
 pub fn decode_checked(file: Vec<u8>, bounds: &Bounds) -> Result<DynamicImage, String> {
+    check(file, bounds)?.decode()
+}
+
+/// An image that is within its [`Bounds`] and not decoded yet.
+pub struct Checked<'a> {
+    format: ImageFormat,
+    /// What goes to the decoder. `sifted.memory` is the most that the whole
+    /// load can take, scaling included.
+    pub sifted: Sifted,
+    bounds: &'a Bounds,
+}
+
+/// The first half of [`decode_checked`]: everything that can be said without a
+/// decoder.
+pub fn check(file: Vec<u8>, bounds: &Bounds) -> Result<Checked<'_>, String> {
     let format = match image::guess_format(&file) {
         Ok(format @ (ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)) => format,
         _ => return Err("it is not a JPEG, PNG or WebP image".to_string()),
@@ -252,22 +309,33 @@ pub fn decode_checked(file: Vec<u8>, bounds: &Bounds) -> Result<DynamicImage, St
     if sifted.memory > bounds.max_memory {
         return Err(too_much_memory());
     }
+    Ok(Checked {
+        format,
+        sifted,
+        bounds,
+    })
+}
 
-    // `Limits` is `#[non_exhaustive]`, so it cannot be written as a literal.
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(bounds.max_side);
-    limits.max_image_height = Some(bounds.max_side);
-    limits.max_alloc = Some(bounds.max_pixels);
-    let bytes = std::io::Cursor::new(sifted.bytes.as_slice());
-    let mut reader = ImageReader::with_format(bytes, format);
-    reader.limits(limits.clone());
-    // Reads the header and checks the sides.
-    let decoder = reader.into_decoder().map_err(reason)?;
-    if !sifted.fits(&decoder) {
-        return Err("the decoder finds another picture in it".to_string());
+impl Checked<'_> {
+    /// The second half of [`decode_checked`].
+    pub fn decode(self) -> Result<DynamicImage, String> {
+        let (sifted, bounds) = (self.sifted, self.bounds);
+        // `Limits` is `#[non_exhaustive]`, so it cannot be written as a literal.
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(bounds.max_side);
+        limits.max_image_height = Some(bounds.max_side);
+        limits.max_alloc = Some(bounds.max_pixels);
+        let bytes = std::io::Cursor::new(sifted.bytes.as_slice());
+        let mut reader = ImageReader::with_format(bytes, self.format);
+        reader.limits(limits.clone());
+        // Reads the header and checks the sides.
+        let decoder = reader.into_decoder().map_err(reason)?;
+        if !sifted.fits(&decoder) {
+            return Err("the decoder finds another picture in it".to_string());
+        }
+        limits.reserve(decoder.total_bytes()).map_err(reason)?;
+        DynamicImage::from_decoder(decoder).map_err(reason)
     }
-    limits.reserve(decoder.total_bytes()).map_err(reason)?;
-    DynamicImage::from_decoder(decoder).map_err(reason)
 }
 
 /// Scales `image` down to what the largest screens show.
@@ -283,8 +351,12 @@ fn shrink(image: DynamicImage) -> DynamicImage {
     image.thumbnail(MAX_DIMENSION, MAX_DIMENSION)
 }
 
-pub fn too_large() -> String {
-    format!("it is over {} MiB", MAX_FILE_BYTES / 1024 / 1024)
+fn not_regular() -> String {
+    "it is not a regular file".to_string()
+}
+
+fn too_large(max_file: u64) -> String {
+    format!("it is over {} MiB", max_file / 1024 / 1024)
 }
 
 /// An error as part of one line in the log, whatever is in it.
@@ -498,7 +570,9 @@ pub mod tests {
     #[test]
     fn the_read_itself_stops_at_the_limit() {
         let endless = std::io::repeat(0);
-        assert!(read(endless).unwrap_err().contains("over 16 MiB"));
+        assert!(read(endless, MAX_FILE_BYTES)
+            .unwrap_err()
+            .contains("over 16 MiB"));
     }
 
     #[test]
@@ -592,20 +666,38 @@ pub mod tests {
 
     // ---- Content ---------------------------------------------------------
 
-    /// The `image` crate can decode these too, and a name must not help them.
+    /// Features add up over all crates, so any other crate in the tree could
+    /// turn a decoder on.
+    #[test]
+    fn only_three_decoders_are_built() {
+        let mut built: Vec<_> = ImageFormat::all()
+            .filter(ImageFormat::reading_enabled)
+            .collect();
+        built.sort_by_key(|format| format.to_mime_type());
+        assert_eq!(
+            built,
+            [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP]
+        );
+    }
+
+    /// The `image` crate knows these too, by how they start, and would decode
+    /// them if another crate turned their decoders on. This build has no
+    /// encoder for them, so the test has only the first bytes of each.
     #[test]
     fn no_other_format_is_decoded() {
-        let others = [
-            ImageFormat::Bmp,
-            ImageFormat::Gif,
-            ImageFormat::Tiff,
-            ImageFormat::Qoi,
-            ImageFormat::Pnm,
-            ImageFormat::Ico,
+        let others: [(ImageFormat, &[u8]); 6] = [
+            (ImageFormat::Bmp, b"BM"),
+            (ImageFormat::Gif, b"GIF89a"),
+            (ImageFormat::Tiff, b"II*\0"),
+            (ImageFormat::Qoi, b"qoif"),
+            (ImageFormat::Pnm, b"P6"),
+            (ImageFormat::Ico, b"\0\0\x01\0"),
         ];
-        for format in others {
+        for (format, start) in others {
+            let file = [start, &[0; 100]].concat();
+            assert_eq!(image::guess_format(&file).unwrap(), format);
             let shared = Shared::new();
-            shared.write(encoded(2, 2, format));
+            shared.write(file);
             shared.assert_refused("not a JPEG, PNG or WebP");
         }
         for bytes in [b"".as_slice(), b"not an image", b"<svg/>"] {
@@ -697,6 +789,7 @@ pub mod tests {
         for (name, words) in [
             (THREAD, "in a decoder"),
             (PICTURE_THREAD, "in a picture's decoder"),
+            (MACHINE_THREAD, "in the machine's decoder"),
             ("other", "somewhere else"),
         ] {
             let thread = std::thread::Builder::new().name(name.to_string());
@@ -717,6 +810,7 @@ pub mod tests {
         assert!(log.contains("somewhere else"), "{log}");
         assert!(!log.contains("in a decoder"), "{log}");
         assert!(!log.contains("in a picture's decoder"), "{log}");
+        assert!(!log.contains("in the machine's decoder"), "{log}");
     }
 
     #[tokio::test]

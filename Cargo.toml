@@ -29,12 +29,20 @@ serde = "1"
 # Same feature set as the lockscreen's/panel's `iced` line, for the same
 # reasons: `tokio` gives the app a runtime for the greetd IPC round-trips,
 # the D-Bus (zbus) calls, and the niri-ipc event stream, without spinning up
-# a second executor; `svg`/`image` cover the wallpaper and avatar raster
-# paths plus any icon assets; `advanced` is carried over for parity with the
+# a second executor; `svg`/`image-without-codecs` cover the wallpaper and avatar
+# raster paths plus any icon assets; `advanced` is carried over for parity with the
 # siblings' widget-level access. Plain crates.io source, matching both
 # siblings' `Cargo.lock` (`iced 0.14.0`, `registry+…crates.io-index`) — no
 # git rev, no `[patch]`.
-iced = { version = "0.14", features = ["tokio", "svg", "image", "advanced"] }
+#
+# Not plain `image`, as the siblings have: that turns on every decoder of the
+# `image` crate. iced only gets pixels from us that are decoded already.
+iced = { version = "0.14", features = ["tokio", "svg", "image-without-codecs", "advanced"] }
+# Only for `image::allocate`, which uploads a picture before it is drawn. iced
+# shows that function only with its `image` feature, although it needs no
+# decoder. This is the crate that iced itself takes it from, so keep the two on
+# one version; with two, the types do not match and the build fails.
+iced_runtime = "0.14"
 # greetd's own IPC protocol crate (docs/ARCHITECTURE.md, "Decisions",
 # Backend row). `tokio-codec` gives the `tokio_util::codec` `Encoder`/`Decoder`
 # impls `src/greetd.rs`'s `UnixStream` framing needs; default features are
@@ -103,10 +111,10 @@ zeroize = "1"
 chrono = "0.4"
 # Decodes the wallpaper (`src/wallpaper.rs`) and avatar fallbacks to RGBA8
 # ourselves, instead of handing iced a raw path — same reasoning as the
-# lockscreen's `wallpaper.rs`. Already in the tree transitively via iced's
-# own `image` feature, so a direct dependency costs nothing extra in the
-# binary.
-image = "0.25"
+# lockscreen's `wallpaper.rs`. Already in the tree transitively via iced, but
+# without a decoder. These are the only three that Modgud uses, and no other is
+# built: a test in `src/user_wallpaper.rs` fails if a crate turns one on.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # `openat2` and `O_PATH`, without unsafe code, to open the wallpaper that a user
 # shares (`src/user_wallpaper.rs`). `std` cannot refuse a symlink in the middle
 # of a path. Already in the tree through iced and tokio's relatives.
