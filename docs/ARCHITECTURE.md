@@ -19,7 +19,7 @@ Binding. Each row is the current behavior.
 | Area | Decision |
 |---|---|
 | Backend | greetd IPC only, through `greetd_ipc` with its `tokio-codec` feature. No PAM library. |
-| Host | greetd runs `niri -c /etc/greetd/niri-greeter.kdl` as the `greeter` user. That config runs `modgud`, then `niri msg action quit --skip-confirmation` once `modgud` ends, whatever its exit code. |
+| Host | greetd runs `niri -c /etc/greetd/niri-greeter.kdl` as the `greeter` user. That config runs `modgud`, then `niri msg action quit --skip-confirmation` once `modgud` ends, whatever its exit code. It sends what both write to the journal as `modgud` (see "Environment"). |
 | Window | One plain iced 0.14 window. Both the window settings and a niri rule on the app ID `io.nodetwo.Midgard.Greeter` make it fullscreen. No session lock, no layer shell. Close requests are ignored. |
 | Displays | The window opens on one output, which niri picks. The others show the background color in the greeter's niri config, a dark `#0C0A00` whatever the theme is (see "Recorded deviations"). Scaling is iced's job; the laptop lid is niri's. |
 | Sessions | One session by default, from `session-command` (`niri-session`). With `show-sessions = true`, the list comes from `/usr/share/wayland-sessions/*.desktop`, and falls back to `session-command` when that yields nothing. Session pills show only while picking a user, and only when there is more than one session. |
@@ -453,6 +453,14 @@ file shows at the next selection or the next start.
 -   `niri-ipc` is pinned to the exact version of the installed niri, because its
     types can change between patch releases.
 -   Arch's `greetd.service` already starts after `plymouth-quit-wait.service`.
+-   niri starts its programs with no standard output or error, so the greeter's
+    niri config pipes them to `systemd-cat -t modgud`. `eprintln!` panics when a
+    write fails, so the pipe must always have a reader: `cat >/dev/null` takes
+    over when `systemd-cat` is missing, cannot reach the journal, or dies. niri
+    is told to quit from inside the writing side of the pipe, so the log cannot
+    hold the quit back. `tests/niri_config.rs` covers these cases. A journal
+    that is running but stops reading would fill the pipe in the end and block
+    Modgud; it takes thousands of lines, and Modgud writes a few for each login.
 
 ## Open risks
 
@@ -475,10 +483,6 @@ file shows at the next selection or the next start.
 -   **The screen goes blank briefly** between the greeter's niri quitting and the
     user's session drawing. This cannot be avoided with this design.
 
--   **The log is lost under the shipped niri config.** niri gives the programs it
-    starts no standard output or error, so no line that Modgud writes reaches the
-    journal. To see them, run it as `modgud 2>&1 | systemd-cat -t modgud` in
-    `/etc/greetd/niri-greeter.kdl`.
 -   **The login wallpapers have had no security review yet.** They need one
     before a release.
 

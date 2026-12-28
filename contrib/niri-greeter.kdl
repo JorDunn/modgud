@@ -6,7 +6,13 @@
 // throwaway config for nested-niri dev testing (see CLAUDE.md's
 // nested-niri rule) — the same spawn commands work against a fake greetd.
 
-spawn-at-startup "sh" "-c" "modgud; niri msg action quit --skip-confirmation"
+// niri starts its programs with no standard output or error, so this command
+// sends Modgud's lines to the journal: `journalctl -t modgud`. The braces hold
+// two rules. niri is told to quit as soon as `modgud` ends, without a wait for
+// the log. And the pipe always has a reader: if `systemd-cat` cannot reach the
+// journal, or dies, `cat` takes the rest and throws it away, so that writing a
+// line can never stop Modgud. tests/niri_config.rs runs this command.
+spawn-at-startup "sh" "-c" "{ modgud; niri msg action quit --skip-confirmation; } 2>&1 | { systemd-cat -t modgud; cat >/dev/null; }"
 
 // Idle timeout: power off the monitors after 5 minutes at the greeter with
 // no input. niri's own `power-off-monitors` action, not a screen locker —
