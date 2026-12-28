@@ -87,7 +87,7 @@ real greetd may be used. `CLAUDE.md` has both rules in full.
 
 | Repo                 | Path                      | Worked by     |
 | -------------------- | ------------------------- | ------------- |
-| `MidgardDesktop/libmidgard` | `~/Developer/saola-theme` | `saola-theme` |
+| `MidgardDesktop/libmidgard` | `~/Developer/libmidgard` | `libmidgard` |
 
 ## Release notes
 
