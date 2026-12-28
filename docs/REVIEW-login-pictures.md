@@ -21,8 +21,8 @@ run code as the greeter. The checks on opening and decoding a user's file held
 against everything that was tried.
 
 There are 8 findings: one Medium, four Low, three Info. **M-1 should be fixed
-before the first release.** On a machine with little memory, one user's files can
-end the greeter each time it starts, and then nobody can log in on that screen. The
+before the first release.** On a machine with about 2 GB of memory or less, one user's
+files can end the greeter each time it starts, and then nobody can log in on that screen. The
 others can wait.
 
 | # | Severity | Label | Title | Confirmed by |
@@ -80,39 +80,69 @@ when the list arrives).
 Each load stays under its own limit, but nothing looks at how much memory the machine
 has, and the loads run side by side. A 400 KB file is enough for the highest value.
 
-Measured, as the highest resident memory less what the process had before:
+Measured, as the highest resident memory less what the process had before. "The
+users' files" are the most expensive wallpaper and five of the most expensive profile
+pictures:
 
-| Loaded at the same time | Peak |
-|---|---|
-| The most expensive wallpaper alone (progressive CMYK JPEG, 7248 x 7248, 401 KB) | 553 MiB |
-| The most expensive profile picture found (progressive JPEG, 3648 x 3648) | 120 MiB |
-| That wallpaper and five such pictures | **634 MiB**, the same in 5 of 5 runs |
-| The same, with an 8K JPEG as the machine's wallpaper that is not cached yet | **786 to 864 MiB** in 3 runs |
-| The same, with the machine's wallpaper cached | 635 MiB |
+| Loaded | Alone, or no machine's wallpaper | Next to the users' files, all started together | Highest seen with other starting times | Upper bound |
+|---|---|---|---|---|
+| The wallpaper (progressive CMYK JPEG, 7248 x 7248, 401 KB) | 553 MiB | | | 560 MiB, checked |
+| A profile picture (progressive JPEG, 3648 x 3648) | 120 MiB | | | 128 MiB, checked |
+| The users' files | 634 MiB (5 of 5 runs) | | | 688 MiB |
+| Machine's wallpaper, 7680 x 4320 JPEG, not cached | 383 MiB | 757 to 864 MiB (17 runs) | 1016 MiB (6 runs) | 1071 MiB |
+| Machine's wallpaper, 7680 x 7680 JPEG, not cached | 662 MiB | 966 to 1140 MiB (10 runs) | **1296 MiB** (12 runs) | 1350 MiB |
+| Machine's wallpaper, 7680 x 7680 PNG, not cached | 752 MiB | 876 to 1001 MiB (4 runs) | not tried | 1440 MiB |
+| Machine's wallpaper, cached | 32 MiB | 635 MiB (1 run) | not tried | 720 MiB |
 
-The 688 MiB in `docs/ARCHITECTURE.md` for a wallpaper and a picture is therefore a
-correct upper limit for those two. It leaves out the machine's wallpaper, which loads
-at the same time and has no limit of its own (L-1). The greeter itself, niri and the
-graphics driver come on top. An earlier test in a VM with a software renderer had the
-whole greeter at 996 MB with one large wallpaper
-([#48](https://github.com/MidgardDesktop/modgud/pull/48)).
+**The peak depends on how the loads overlap.** The machine's wallpaper needs the most
+near its end, when it is scaled, and a user's wallpaper while it is decoded. When the
+users' files started 0.5 to 5 seconds later, the two came closer together, and the
+result was between 635 and 1296 MiB. The upper bound is the machine's wallpaper alone
+plus the 688 MiB that the two limits for users' files allow; at most 8 MiB of finished
+pictures can come on top. It was not reached.
+
+**There is no bound for every machine**, because the machine's wallpaper has no limit
+(L-1): one file of 990 KB takes 1454 MiB alone. The 688 MiB in `docs/ARCHITECTURE.md`
+for a wallpaper and a picture is correct for those two, but it leaves that image out.
+Modgud ships none, so with the default settings the 688 MiB hold.
+
+The greeter itself, niri and the graphics driver come on top. An earlier test in a VM
+with a software renderer had the whole greeter at 996 MB with one wallpaper that takes
+519 MiB to load ([#48](https://github.com/MidgardDesktop/modgud/pull/48)), so about
+430 MiB for everything else.
 
 **What happens then.** With a limit of 600 MiB on the test process, the kernel's
-out-of-memory killer ended it. The rest was read, not run:
+out-of-memory killer ended it. Points 1 to 3 were read, not run; point 4 was run:
 
 1.  In greetd 0.10.3, a greeter that ends without a login makes greetd itself end
     with an error (`context.rs`, "greeter exited without creating a session").
 2.  Arch's `greetd.service` has `Restart=always`, `RestartSec=1` and a limit of 5
-    starts in 30 seconds. After that systemd stops trying.
+    starts in 30 seconds. If each round takes under about 6 seconds, the second of
+    waiting included, systemd then stops trying. If the rounds are slower, the greeter
+    starts and ends without end. Nobody can log in there in either case.
 3.  The files are still there at the next start of the machine, the last user is in
     `state.toml`, and every listed user's profile picture is loaded each time. So a
     restart does not help.
+4.  The cache of the machine's wallpaper does not help either if the greeter ends too
+    early. `wallpaper::load` writes it as its last step (`src/wallpaper.rs:168`). Run
+    three times in a row with one state folder and the 600 MiB limit: the process was
+    killed each time, and no cache was left. If the image is finished before the
+    greeter is killed, the next start has the cache and needs less.
 
 Somebody then has to log in on another console or over SSH and delete the file. The
 kernel may also choose another process than the greeter.
 
-**Why not High:** it needs a machine with roughly 1 GB or less left for the greeter.
-A wallpaper also has to belong to the last user, or to one that somebody selects.
+**Why not High:** by the scale above, High needs an ordinary machine with the default
+settings. With those there is no machine's wallpaper, and the greeter needs up to about
+1.1 GiB: 688 MiB and the 430 MiB from above. With a 7680 x 7680 image of the machine's
+own, it is about 1.7 GiB at the first start. These two are sums, not measurements of
+the whole greeter. A machine with 2 GB of memory can fall short; one with 4 GB or more
+that shows only the login screen normally does not. So it stays Medium.
+
+**Whose files count.** The wallpaper that loads at rest is the last user's. If there is
+no last user, or that user is not listed, it is the one of the first user in the list
+(`preselected_index`, `src/modules/reveal.rs:1669`). Another user's loads when somebody
+selects them. The profile pictures of all listed users load at every start.
 
 **What fixing means.** One or more of:
 
@@ -136,7 +166,8 @@ formats).
 This file goes straight to the decoder. There is no limit for its size, no check that
 it is a regular file, no check by `image_sieve.rs`, and no time limit. All default
 formats of the `image` crate can reach a decoder here, among them GIF, TIFF, EXR, HDR,
-PNM, TGA, ICO and QOI, and not only the three that users' files may have. The crate's
+PNM, ICO and QOI, and not only the three that users' files may have. (Not TGA: the
+format is guessed from the first bytes, and TGA has no signature.) The crate's
 own limit of 512 MiB does not count what the JPEG decoder collects.
 
 Run against the real `wallpaper::load`:
@@ -399,7 +430,8 @@ decompressors.** There are 15 entries for others:
     and no VM was used. What greetd and systemd do in M-1 and L-4 was read in the source
     of greetd 0.10.3 and in Arch's unit file.
 -   **Memory on the graphics side**, and the whole greeter's memory in the worst case of
-    M-1. The figures are for the loading code alone.
+    M-1. The figures are for the loading code alone, and the totals for the whole greeter
+    are sums.
 -   **AccountsService.** It is not installed on the test machine. Its source at 23.13.9
     was read for `IconFile` only.
 -   **Slow hardware, network homes, automounts and encrypted homes.**
@@ -416,4 +448,5 @@ into a program outside the repository, built in release mode on x86-64 with the 
 Their builders are the ones in `src/hostile_images.rs`, with new ones for code tables,
 empty scans and refinement scans. The runs with several users used a user namespace, so
 no root rights on the host. The machine was busy with other work, so processor time is
-given where time matters. No crafted file is in the repository.
+given where time matters. It also changes how the loads in M-1 overlap, so those peaks
+are a range and not one number. No crafted file is in the repository.
