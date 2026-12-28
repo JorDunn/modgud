@@ -92,6 +92,9 @@ reason, `src/bin/fake-greetd.rs`.
 
    Add no `--session` flag. This flag replaces your real login session.
 
+   niri gives Modgud no terminal to write to. Read what it writes in the
+   journal, with `journalctl -t modgud`.
+
 4. Select the nested window. Step through the flow. Order: rest,
    then user tiles, then the password field, then "Starting niri…". The
    nested niri window then quits on its own.
@@ -212,6 +215,27 @@ Restart greetd this way to read the new config.
 sudo systemctl restart greetd
 # Done.
 ```
+
+### Reading the log
+
+The niri config in `contrib/` sends what Modgud writes to the system journal,
+under the name `modgud`. It says, for example, why a wallpaper was not used or
+why greetd could not be reached. Read the lines of this boot this way.
+
+```bash
+sudo journalctl -b -t modgud
+# Done.
+```
+
+The log holds no password and no answer to a prompt. After each login it ends
+with "error communicating with niri". This is expected: niri quits before it
+answers the request to quit.
+
+If you edited `/etc/greetd/niri-greeter.kdl` yourself, a package upgrade keeps
+your file and writes the new one beside it as `niri-greeter.kdl.pacnew`. Copy
+the `spawn-at-startup "sh"` line from the new file into yours.
+
+### Going back
 
 If a step here goes wrong, restore the saved config, then restart greetd
 again, this way.
@@ -441,10 +465,8 @@ Know this before you use it:
 - If you delete an account, delete its folder too. Otherwise the next account
   with the same user ID gets the old image.
 
-Modgud writes one line to its log when it does not use a file. The niri config
-in `contrib/` throws that log away. To keep it, change `modgud` to
-`modgud 2>&1 | systemd-cat -t modgud` in `/etc/greetd/niri-greeter.kdl`. Then
-read it with `journalctl -t modgud`.
+Modgud writes one line to its log when it does not use a file. See "Reading
+the log" above.
 
 `docs/ARCHITECTURE.md`, "Login wallpapers", has every rule for a program that
 writes this file.
