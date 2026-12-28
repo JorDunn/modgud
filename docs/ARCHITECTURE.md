@@ -504,6 +504,30 @@ file shows at the next selection or the next start.
     hold the quit back. `tests/niri_config.rs` covers these cases. A journal
     that is running but stops reading would fill the pipe in the end and block
     Modgud; it takes thousands of lines, and Modgud writes a few for each login.
+-   **With the journal stopped, a right password starts a session that ends at
+    once.** This applies when `systemd-journald.service` and its sockets are all
+    stopped. With only the service stopped, its sockets start it again and
+    nothing changes.
+    -   *What happens.* The password check, greetd and Modgud work as usual, and
+        Modgud hands over. The session ends about a second later, and greetd starts
+        a new greeter, which rests at the clock. Once somebody wakes it, it says
+        "The last session ended unexpectedly.".
+    -   *Why.* The user's D-Bus, `dbus-broker-launch --scope user`, connects to
+        `/run/systemd/journal/socket` when it starts, and exits with 1 when that
+        is refused. After five tries systemd gives up on it and on `dbus.socket`.
+        `niri-session` needs that bus for `systemctl --user --wait start
+        niri.service`, so niri never starts, and `niri-session` still returns 0.
+        `niri-session` on a text console fails in the same way, so nothing here
+        can fix it.
+    -   *What to do.* A login on a text console still works. As root, run
+        `systemctl start systemd-journald.socket systemd-journald-dev-log.socket
+        systemd-journald.service`, then log in again. The failed login does not
+        go on by itself. If that user is still logged in elsewhere, log out there
+        first and wait about 10 seconds. Otherwise the user's old service manager
+        stays, with its `dbus.socket` failed, and the next login fails too.
+    -   *Seen* in a virtual machine with greetd 0.10.3, niri 26.04, systemd 263
+        and dbus-broker 37. A session that uses another D-Bus program was not
+        tested.
 
 ## Open risks
 
