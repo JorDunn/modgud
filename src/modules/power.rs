@@ -20,7 +20,7 @@
 //! virtual machine, with `contrib/polkit/50-midgard-greeter.rules` removed and
 //! the machine restarted, polkit allowed power-off, reboot, suspend and
 //! their `-multiple-sessions` forms, because the greeter's session was active
-//! and local (<https://github.com/JorDunn/modgud/issues/7>). The rule, which
+//! and local (<https://github.com/MidgardDesktop/modgud/issues/7>). The rule, which
 //! grants the `greeter` user the same actions outright, is still shipped.
 //! Nested-niri testing runs as Jordan, not `greeter`, so a call that succeeds
 //! there says nothing about the greeter's own authorization.

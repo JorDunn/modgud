@@ -19,7 +19,7 @@
 #     /etc/systemd/system/midgard-wallpaper-folder@.service
 [Unit]
 Description=Login Wallpaper Folder for UID %i
-Documentation=https://github.com/JorDunn/modgud/blob/main/docs/ARCHITECTURE.md
+Documentation=https://github.com/MidgardDesktop/modgud/blob/main/docs/ARCHITECTURE.md
 
 [Service]
 Type=oneshot

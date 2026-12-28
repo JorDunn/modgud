@@ -7,7 +7,7 @@
 // rule. In a virtual machine, with the rule removed and the machine
 // restarted, polkit allowed power-off, reboot, suspend and their
 // `-multiple-sessions` forms, because the greeter's session was active and
-// local (https://github.com/JorDunn/modgud/issues/7).
+// local (https://github.com/MidgardDesktop/modgud/issues/7).
 //
 // The `-multiple-sessions` variants cover the case where another session
 // (a stuck one, a leftover from a crashed login) is still logged in when
