@@ -526,8 +526,15 @@ file shows at the next selection or the next start.
 -   **The screen goes blank briefly** between the greeter's niri quitting and the
     user's session drawing. This cannot be avoided with this design.
 
--   **The login wallpapers and the profile pictures have had no security review
-    yet.** They need one before a release.
+-   **The login pictures have open findings.** The
+    [security review](REVIEW-login-pictures.md) of the machine's wallpaper, the login
+    wallpapers and the profile pictures found no way past the login. One finding
+    should be fixed before a release: on a machine with little memory, one user's
+    pictures can end the greeter at every start (M-1). Also open: the machine's
+    wallpaper has no limits (L-1), a link at `~/.face` can show a picture that only
+    the greeter may read (L-2), a typed name shows whether an account exists when
+    the list is hidden (L-3), a file system that never answers can delay the
+    handoff (L-4), and three notes (I-1 to I-3).
 
 ## Recorded deviations
 
