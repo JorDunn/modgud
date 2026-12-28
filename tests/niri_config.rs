@@ -8,13 +8,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const CONFIG: &str = include_str!("../contrib/niri-greeter.kdl");
+
+const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/niri_config/stand-in.sh");
 
 /// What `systemd-cat` does when it works: connect, then become `cat`.
 const JOURNAL: &str = r#"echo "$*" > "$D/logger-args"
@@ -61,10 +63,11 @@ impl Stage {
         stage
     }
 
+    /// Puts a stand-in on the `PATH`. Only its body is written here; the
+    /// program that runs is the checked-in `stand-in.sh`, which says why.
     fn script(&self, name: &str, body: &str) {
-        let path = self.0.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(self.0.join(format!("{name}.body")), body).unwrap();
+        symlink(STAND_IN, self.0.join(name)).unwrap();
     }
 
     fn start(&self) -> Child {
@@ -161,7 +164,12 @@ fn a_missing_systemd_cat_does_not_stop_modgud() {
 fn a_log_process_that_is_killed_does_not_stop_modgud() {
     // `kill` is built into the shell, so the stand-in needs nothing more.
     let modgud = format!(
-        "while [ ! -s \"$D/logger.pid\" ]; do sleep 0.01; done\n\
+        "i=0\n\
+         while [ ! -s \"$D/logger.pid\" ]; do\n\
+             i=$((i + 1))\n\
+             [ \"$i\" -le 3000 ] || exit 1\n\
+             sleep 0.01\n\
+         done\n\
          kill -KILL \"$(cat \"$D/logger.pid\")\"\n{FLOOD}"
     );
     let stage = Stage::new("killed", &modgud, Some(JOURNAL));
