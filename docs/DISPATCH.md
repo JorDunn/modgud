@@ -7,7 +7,7 @@ lives in the `github-orchestrator` skill; keep only this repo's facts here.
 
 -   Owner: JorDunn
 -   Project: 2
--   Repo: JorDunn/modgud
+-   Repo: MidgardDesktop/modgud
 -   Promotion: epic
 -   Waiting: #2
 
@@ -87,7 +87,7 @@ real greetd may be used. `CLAUDE.md` has both rules in full.
 
 | Repo                 | Path                      | Worked by     |
 | -------------------- | ------------------------- | ------------- |
-| `JorDunn/libmidgard` | `~/Developer/saola-theme` | `saola-theme` |
+| `MidgardDesktop/libmidgard` | `~/Developer/saola-theme` | `saola-theme` |
 
 ## Release notes
 

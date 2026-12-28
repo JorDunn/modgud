@@ -12,7 +12,7 @@ Unlike the lock screen, it shows no temperature, as the style guide asks.
 Below the clock and date, the login screen
 shows tiles for each user, and, when turned on, pills for each session.
 Every color and size comes from libmidgard, at
-https://github.com/JorDunn/libmidgard. Modgud sets no color or
+https://github.com/MidgardDesktop/libmidgard. Modgud sets no color or
 size of its own. The one exception is the background in the niri config it
 ships, because niri cannot read the theme.
 
@@ -451,10 +451,10 @@ writes this file.
 
 ## Docs
 
-The [Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md)
+The [Midgard style guide](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md)
 is the source for every color, size, and layout rule Modgud follows. The
 "Greeter" row of section 7, "Surface inventory", covers this screen. Its
-companion, [TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/TOUCH.md),
+companion, [TOUCH.md](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/TOUCH.md),
 covers touch. Both links point at the libmidgard release Modgud builds
 against.
 
@@ -463,14 +463,14 @@ rules a change must keep.
 
 ## Credits
 
-libmidgard, at https://github.com/JorDunn/libmidgard, is the design
+libmidgard, at https://github.com/MidgardDesktop/libmidgard, is the design
 system Modgud takes every color, size, and font choice from.
 
-saola-lockscreen, at https://github.com/JorDunn/saola-lockscreen, is the
+saola-lockscreen, at https://github.com/MidgardDesktop/gleipnir, is the
 closest sibling project. Modgud's state machine, wallpaper code,
 and clock all started as ports of that project's own code.
 
-saola-panel, at https://github.com/JorDunn/saola-panel, is the Midgard
+saola-panel, at https://github.com/MidgardDesktop/hlidskjalf, is the Midgard
 status bar. Modgud's battery code comes from here.
 
 ## Contributing

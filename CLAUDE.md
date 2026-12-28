@@ -1,10 +1,10 @@
 # Modgud — agent instructions
 
 A greetd frontend for Midgard, a Linux desktop environment built in Rust. Closest
-sibling and convention source: [saola-lockscreen](https://github.com/JorDunn/saola-lockscreen)
-(this file is derived from its `CLAUDE.md`); [saola-panel](https://github.com/JorDunn/saola-panel)
+sibling and convention source: [saola-lockscreen](https://github.com/MidgardDesktop/gleipnir)
+(this file is derived from its `CLAUDE.md`); [saola-panel](https://github.com/MidgardDesktop/hlidskjalf)
 is the convention source behind that. Themed from
-[libmidgard](https://github.com/JorDunn/libmidgard). Target compositor: **niri**,
+[libmidgard](https://github.com/MidgardDesktop/libmidgard). Target compositor: **niri**,
 run as the greetd session compositor (`niri -c /etc/greetd/niri-greeter.kdl`), never
 `ext-session-lock-v1` — this crate is a plain fullscreened window, not a locker.
 Stack: stable iced 0.14, `greetd_ipc` (greetd's own IPC protocol; no PAM — greetd owns
@@ -14,9 +14,9 @@ The crate, command and package are `modgud`; the package also installs
 `midgard-greeter` as an alias for the command.
 
 The design source of truth is libmidgard's
-[Midgard style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md)
+[Midgard style guide](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md)
 at the pinned tag, and the "Greeter" row of its §7 especially, with
-[TOUCH.md](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/TOUCH.md)
+[TOUCH.md](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/TOUCH.md)
 for touch. This repo keeps no copy. When the pin moves, move
 every link to the tag: the ones here, in `README.md` and in `docs/ARCHITECTURE.md`.
 

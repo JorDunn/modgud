@@ -12,7 +12,7 @@ pkgver=@PKGVER@
 pkgrel=1
 pkgdesc='Modgud, the greetd greeter for the Midgard desktop environment (niri, greetd IPC)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/JorDunn/modgud'
+url='https://github.com/MidgardDesktop/modgud'
 license=('MIT OR Apache-2.0')
 # No `pam` here, unlike the lockscreen: this crate speaks greetd's own IPC
 # protocol (`greetd_ipc`) and never links libpam directly — greetd itself

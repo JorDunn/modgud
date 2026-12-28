@@ -7,9 +7,9 @@ file. `CLAUDE.md` holds the working rules for this repository.
 Modgud is a greetd frontend. greetd owns PAM and the session. Modgud draws the
 login screen, relays the login conversation over greetd's IPC socket, and tells
 greetd which session to start. It is a sibling of
-[saola-lockscreen](https://github.com/JorDunn/saola-lockscreen), which its
+[saola-lockscreen](https://github.com/MidgardDesktop/gleipnir), which its
 state machine, wallpaper, clock and config code were ported from, and of
-[saola-panel](https://github.com/JorDunn/saola-panel), the source of its battery
+[saola-panel](https://github.com/MidgardDesktop/hlidskjalf), the source of its battery
 code. The lock screen's PAM code is not used here.
 
 ## Decisions
@@ -32,7 +32,7 @@ Binding. Each row is the current behavior.
 | Keyboard state | "Caps Lock on" is inferred from the case of typed letters. The layout name comes from niri's IPC and shows only when more than one layout is configured. Both show at rest too. There is no control to switch layouts. |
 | Power | Shut down, restart and suspend through logind on the system bus, always with `interactive = false`. A polkit rule in `contrib/` allows them for the `greeter` user. Each needs a second activation between 250 ms and 3 s after the first. The theme's focus ring shows on the button that Enter would press, so only while picking a user. |
 | Battery | Shown when a battery is present: glyph and percentage, in the accent text color while charging. |
-| Temperature | Not shown, as the [style guide](https://github.com/JorDunn/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md) asks. Outdoor temperature would need a network call from the login screen. |
+| Temperature | Not shown, as the [style guide](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md) asks. Outdoor temperature would need a network call from the login screen. |
 | Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. Over it comes the wallpaper of the selected user, if that user shares one: see "Login wallpapers". The scrim is `LockRest` at rest and `LockAwake` otherwise. A second band lies over it at the top edge (`widget::top_scrim`), at rest and awake, so that the power icons show over any wallpaper. It is under the clock, the rest of the content and the icons, and takes no input. |
 | Config | The `[greeter]` table of `midgard/config.toml` in the system config folders (`$XDG_CONFIG_DIRS`, `/etc/xdg` by default), found and parsed by `midgard-config`. The first file that exists is used; files are not merged. A user's own folders are never read. Read once at start. A file that cannot be read or is not valid TOML gives one warning and the default settings; a bad value gives one warning and costs only that setting. Never a failure to start. The older `/etc/xdg/midgard/greeter.toml` is not read, and gives one warning while it is there. |
 | State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
@@ -302,7 +302,7 @@ Binding. A change that breaks one of these is a security defect.
 
 Binding, and a contract with other programs. A user can share one wallpaper with
 the login screen. A program in the user's session writes the file, for example
-[vordr](https://github.com/JorDunn/vordr), and Modgud reads it.
+[vordr](https://github.com/MidgardDesktop/vordr), and Modgud reads it.
 
 ### The file
 
@@ -458,7 +458,7 @@ file shows at the next selection or the next start.
 
 -   **No login on a real machine is on record.** Logins, the power buttons and
     suspend passed in a virtual machine with the real greetd 0.10.3; the results
-    are on [#7](https://github.com/JorDunn/modgud/issues/7). The polkit rule is
+    are on [#7](https://github.com/MidgardDesktop/modgud/issues/7). The polkit rule is
     not proven to be needed: logind allowed the same actions without it, because
     the greeter is the active local session.
 -   **A wallpaper is set twice.** The lock screen must be pointed at the same
@@ -486,14 +486,14 @@ file shows at the next selection or the next start.
 
 -   The style guide's list of what may animate has no change of wallpaper. The
     maintainer decided on the fade in
-    [#45](https://github.com/JorDunn/modgud/issues/45). It uses the token for the
+    [#45](https://github.com/MidgardDesktop/modgud/issues/45). It uses the token for the
     wake of the login screen.
 -   The background color in `contrib/niri-greeter.kdl` is a fixed `#0C0A00`, not
     a theme color. niri draws it, and niri cannot read the theme. It shows
     before Modgud draws, after Modgud ends, and on every display that Modgud is
     not on.
 -   No screen-reader support.
-    [#6](https://github.com/JorDunn/modgud/issues/6) tracks it.
+    [#6](https://github.com/MidgardDesktop/modgud/issues/6) tracks it.
 -   The plymouth drop-in is optional and untested.
 -   The style guide puts the user tiles below the field. Here they are above the
     username field, and the prompt replaces them once a user is chosen.
