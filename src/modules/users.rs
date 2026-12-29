@@ -535,7 +535,7 @@ fn load_picture(
                 row.name
             )
         };
-        let bytes = match read_picture(&path) {
+        let bytes = match read_picture(&path, row.uid) {
             Ok(bytes) => bytes,
             // Most accounts have no `~/.face`, or one that is closed to the
             // greeter. That says nothing. A missing `IconFile` does.
@@ -588,10 +588,11 @@ impl From<NotUsed> for NotRead {
     }
 }
 
-/// Reads a picture file of at most [`user_wallpaper::MAX_FILE_BYTES`]. A link
-/// is followed; see [`user_wallpaper::open_linked`].
-fn read_picture(path: &Path) -> Result<Vec<u8>, NotRead> {
-    let file = user_wallpaper::open_linked(path, user_wallpaper::MAX_FILE_BYTES)?;
+/// Reads a picture file of at most [`user_wallpaper::MAX_FILE_BYTES`] for the
+/// account `uid`. A link is followed, to a file of that user or of root; see
+/// [`user_wallpaper::open_linked`].
+fn read_picture(path: &Path, uid: u32) -> Result<Vec<u8>, NotRead> {
+    let file = user_wallpaper::open_linked(path, user_wallpaper::MAX_FILE_BYTES, Some(uid))?;
     user_wallpaper::read(file, user_wallpaper::MAX_FILE_BYTES).map_err(NotRead::Refused)
 }
 
@@ -956,6 +957,20 @@ mod tests {
 
     // ---- load_pictures() ------------------------------------------------
 
+    /// The user who runs the tests, and so owns the files that they write.
+    /// These tests need a user other than root.
+    fn me() -> u32 {
+        rustix::process::getuid().as_raw()
+    }
+
+    /// An account with this home whose user id does not own the test's files.
+    /// Only root can give a file away, so the account changes instead.
+    fn another_user(home: &Home, icon: Option<PathBuf>) -> Row {
+        let mut row = home.row("eve", icon);
+        row.uid = me() + 1;
+        row
+    }
+
     /// A made-up home folder with an icon file next to it.
     struct Home(PathBuf);
 
@@ -977,8 +992,10 @@ mod tests {
         }
 
         /// An account with this home and, if `icon` is set, this `IconFile`.
+        /// Its user id is that of whoever runs the tests, so the files that a
+        /// test writes are the account's own.
         fn row(&self, name: &str, icon: Option<PathBuf>) -> Row {
-            let mut row = row(name, 1000, "/bin/bash");
+            let mut row = row(name, me(), "/bin/bash");
             row.home = Some(self.0.clone());
             row.icon_file = icon;
             row
@@ -1091,6 +1108,77 @@ mod tests {
         std::os::unix::fs::symlink(home.icon(), home.face()).unwrap();
         let (pictures, _) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
         assert_eq!(pictures.len(), 1);
+    }
+
+    // ---- Whose file it is -------------------------------------------------
+
+    /// As `~/.face` and as the `IconFile`, directly and through a link.
+    #[test]
+    fn a_picture_of_another_user_is_refused_with_one_line() {
+        let home = Home::new("others");
+        let photo = home.0.join("photo");
+        std::fs::write(&photo, tiny_png_bytes(2, 2)).unwrap();
+        let linked_face = Home::new("others-linked-face");
+        std::os::unix::fs::symlink(&photo, linked_face.face()).unwrap();
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+
+        // An account without a home has only the `IconFile` to try.
+        let mut icon_only = another_user(&linked_face, Some(photo.clone()));
+        icon_only.home = None;
+
+        for (row, path) in [
+            (another_user(&home, None), home.face()),
+            (another_user(&linked_face, None), linked_face.face()),
+            (icon_only, photo),
+        ] {
+            let (pictures, lines) = load(&[row], ALL_PICTURES_MAX_BYTES);
+            assert!(pictures.is_empty());
+            assert_eq!(lines, [refused_owner(&path)]);
+        }
+    }
+
+    /// The line for a file of somebody else: the path that was asked for, and
+    /// nothing that was found out about the file.
+    fn refused_owner(path: &Path) -> String {
+        format!(
+            "avatar {} for eve is not used: it belongs to another user",
+            path.display()
+        )
+    }
+
+    /// The type and the size of another user's file stay unsaid.
+    #[test]
+    fn the_line_for_another_users_file_is_the_same_whatever_the_file_is() {
+        let home = Home::new("others-kind");
+        let target = home.0.join("target");
+        std::os::unix::fs::symlink(&target, home.face()).unwrap();
+        let line = |row| load(&[row], ALL_PICTURES_MAX_BYTES).1;
+
+        std::fs::create_dir(&target).unwrap();
+        assert_eq!(
+            line(another_user(&home, None)),
+            [refused_owner(&home.face())]
+        );
+
+        std::fs::remove_dir(&target).unwrap();
+        let file = std::fs::File::create(&target).unwrap();
+        file.set_len(user_wallpaper::MAX_FILE_BYTES + 1).unwrap();
+        assert_eq!(
+            line(another_user(&home, None)),
+            [refused_owner(&home.face())]
+        );
+    }
+
+    /// accounts-daemon stores its copies of the icons as root. `/etc/passwd` is
+    /// a file of root that is on every machine. It gets as far as the look at
+    /// its content, so the owner was accepted.
+    #[test]
+    fn a_file_of_root_is_accepted_for_any_user() {
+        let home = Home::new("roots");
+        let rows = [another_user(&home, Some(PathBuf::from("/etc/passwd")))];
+        let (_, lines) = load(&rows, ALL_PICTURES_MAX_BYTES);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("not a JPEG, PNG or WebP"), "{lines:?}");
     }
 
     /// An ordinary open of a pipe waits for somebody to write to it.

@@ -419,6 +419,13 @@ screen-reader support is future work, not a v0.1 goal.
 
 The plymouth drop-in is untested. See "Installing on Arch" above.
 
+## Profile pictures
+
+A user's picture is the icon that accounts-daemon has for the account, or else
+`~/.face`. Modgud must be able to read it. It may be a link to a photo, but only
+to a photo that belongs to that user or to root. A link to another user's photo
+does not work: the tile shows the initials.
+
 ## The wallpaper note
 
 The lock screen and Modgud should show the same picture. Matching

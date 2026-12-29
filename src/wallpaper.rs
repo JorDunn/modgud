@@ -188,7 +188,7 @@ fn try_load(path: &Path, state_dir: &Path, loads: &PictureLoads) -> Result<Handl
     // never read at all — its (path, mtime, size) key is all that's needed to
     // know the cache is still current. The key comes from the open file and not
     // from the path, which could lead to another file by now.
-    let file = user_wallpaper::open_linked(path, MAX_FILE_BYTES)?;
+    let file = user_wallpaper::open_linked(path, MAX_FILE_BYTES, None)?;
     let key = file
         .metadata()
         .ok()

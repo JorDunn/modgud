@@ -29,7 +29,7 @@ that screen. The others can wait.
 |---|---|---|---|---|
 | M-1 | Medium | **fixed** ([#64](https://github.com/MidgardDesktop/modgud/issues/64)) | One user's pictures can use up the memory of a small machine and end the login screen each time | run in part, rest read |
 | L-1 | Low | **fixed** ([#63](https://github.com/MidgardDesktop/modgud/issues/63)) | The machine's wallpaper is loaded without the limits that users' pictures have | run |
-| L-2 | Low | should-fix | A link at `~/.face` shows a picture that only the greeter may read | run |
+| L-2 | Low | **fixed** ([#65](https://github.com/MidgardDesktop/modgud/issues/65)) | A link at `~/.face` shows a picture that only the greeter may read | run |
 | L-3 | Low | should-fix | With the user list hidden, a typed name still shows whether the account exists | run |
 | L-4 | Low | should-fix | A profile picture on a file system that never answers keeps the greeter from ending | run in part, rest read |
 | I-1 | Info | should-fix | A missing `~/.face` that is also the `IconFile` is logged; the documents are wrong about this and about home folders | run |
@@ -222,7 +222,10 @@ with three formats, if nothing else in the tree asks for more.
 
 ### L-2: a link at `~/.face` shows a picture that only the greeter may read
 
-**Low. Should-fix.**
+**Low. Fixed** in [#65](https://github.com/MidgardDesktop/modgud/issues/65). A profile
+picture is now used only when the opened file belongs to the user it is shown for, or to
+root. `docs/ARCHITECTURE.md`, "Profile pictures", has the rule. The rest of this section
+describes the code at the reviewed commit.
 
 **Where:** `src/modules/users.rs:571-583` (`read_picture` follows links and does not
 check the owner).

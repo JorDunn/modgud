@@ -367,10 +367,28 @@ anybody has logged in.
     `decode_checked` in `user_wallpaper.rs`, so everything under "What the
     reader does" about formats, decoding and one file for two readers holds. No
     other path leads to a decoder.
--   **Opening.** Unlike a wallpaper, a symlink is followed, and the owner does
-    not matter. The path is opened with `O_PATH` first, so that a pipe cannot
-    block and a device is not opened. Only a regular file of at most 16 MiB is
-    read.
+-   **Opening.** Unlike a wallpaper, a symlink is followed. The path is opened
+    with `O_PATH` first, so that a pipe cannot block and a device is not
+    opened. Only a regular file of at most 16 MiB is read.
+-   **Whose file.** The file must belong to the user it is shown for, or to
+    root. So a link to another user's photo does not work, and a link to the
+    user's own photo does.
+    -   *Why.* The greeter may read every user's login wallpaper folder, and
+        other users may not. Without this rule a link at `~/.face` would show
+        another user's wallpaper, also one of a user in `hide-users`.
+    -   *On the opened file.* The owner is read with `fstat` from the `O_PATH`
+        handle that is then reopened, so swapping the file changes nothing. It
+        is read before the type and the size, so the log line says nothing else
+        about somebody else's file. The user id is the listed account's own.
+    -   *Root.* accounts-daemon stores its copies of the icons as root, under
+        `/var/lib/AccountsService/icons`, and uses a file below `/usr/share` in
+        place (read in its source at 23.13.9, `src/user.c`, not run).
+    -   *A file of root that only the greeter can reach* would still show
+        through a link. That takes root: it has to put a picture where the
+        greeter may read it and the user may not, for example in another user's
+        wallpaper folder, or with the group `greeter` and no access for others.
+        Modgud and its package create no such file. A rule on the file's mode
+        would not cover the folder case, so there is none.
 -   **Limits for one picture.** Sides up to 8192 pixels and 128 MiB for the
     whole load, checked before a decoder starts. The `image` crate is also told
     to allow 64 MiB of decoded pixels, which only counts if the sum is wrong.
@@ -691,11 +709,11 @@ file shows at the next selection or the next start.
     [security review](REVIEW-login-pictures.md) of the machine's wallpaper, the login
     wallpapers and the profile pictures found no way past the login. M-1, one
     user's pictures that end the greeter at every start of a small machine, is
-    fixed; "Memory for the pictures" says what remains of it. Still open: a link
-    at `~/.face` can show a picture that only
-    the greeter may read (L-2), a typed name shows whether an account exists when
-    the list is hidden (L-3), a file system that never answers can delay the
-    handoff (L-4), and three notes (I-1 to I-3).
+    fixed; "Memory for the pictures" says what remains of it. L-2, a link at
+    `~/.face` to a picture of another user, is fixed; see "Profile pictures".
+    Still open: a typed name shows whether an account exists when the list is
+    hidden (L-3), a file system that never answers can delay the handoff (L-4),
+    and three notes (I-1 to I-3).
 
 ## Recorded deviations
 

@@ -218,16 +218,33 @@ impl From<Errno> for NotUsed {
     }
 }
 
+/// The user id of root.
+const ROOT: u32 = 0;
+
 /// Opens a regular file of at most `max_file` bytes, for a profile picture or
 /// the machine's wallpaper.
+///
+/// With `only_of`, the file must belong to that user or to root. The greeter
+/// may read files that other users may not, so without this a user could link
+/// to one and have it shown. A profile picture passes the account's user id.
+/// The machine's wallpaper passes `None`: any owner will do there.
 ///
 /// Unlike [`open`], this follows a symlink: people link `~/.face` to a photo,
 /// and administrators link the wallpaper to an image. The first open only names
 /// the file (`O_PATH`), so that a pipe cannot make the thread wait and a device
 /// does nothing.
-pub fn open_linked(path: &Path, max_file: u64) -> Result<std::fs::File, NotUsed> {
+pub fn open_linked(
+    path: &Path,
+    max_file: u64,
+    only_of: Option<u32>,
+) -> Result<std::fs::File, NotUsed> {
     let found = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+    // Asked of the handle, not of the path: this is the file that is read.
     let stat = rustix::fs::fstat(&found)?;
+    // First, so that the reason says nothing else about somebody else's file.
+    if only_of.is_some_and(|uid| stat.st_uid != uid && stat.st_uid != ROOT) {
+        return Err(NotUsed::Refused("it belongs to another user".to_string()));
+    }
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(NotUsed::Refused(not_regular()));
     }
