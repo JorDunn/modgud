@@ -365,9 +365,11 @@ always give a username by hand.
 With `show-user-list = false`, the username field opens at once and is empty.
 Modgud then shows a typed name as it is, with no full name and no picture, so
 the screen does not tell whether the account exists. PAM still can: on Arch, an
-account that is locked after three wrong passwords shows "(10 minutes left to
-unlock)". The option `silent` in `/etc/security/faillock.conf` turns that message
-off.
+account that is locked after three wrong passwords shows "The account is locked
+due to 3 failed logins." and "(10 minutes left to unlock)". 10 minutes is only
+the default of `pam_faillock`, which `unlock_time` in
+`/etc/security/faillock.conf` changes. The option `silent` in that file turns
+both messages off.
 
 The config key `hide-users` names usernames to leave off the tile list.
 Give a list of names. Its default names none. This config key adds to
@@ -508,8 +510,8 @@ Know this before you use it:
 
 If the login screen is killed while it loads users' pictures, for example because
 the machine runs out of memory, it comes back without them. They load again
-after the next login. A shutdown or a power cut while pictures load also hides
-users' pictures until the next login.
+after the next login. A shutdown while pictures load also hides users' pictures
+until the next login, and a power cut can.
 
 Modgud writes one line to its log when it does not use a file. See "Reading
 the log" above.

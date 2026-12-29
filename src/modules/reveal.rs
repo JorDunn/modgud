@@ -139,7 +139,7 @@
 //! `XDG_CURRENT_DESKTOP=<desktop_names or niri>` — see `modules::session`),
 //! and deliberately leaves [`Self::message`] untouched: the `Starting` surface
 //! is [`Self::starting_view`]'s dedicated 44 px `Title` text, not the
-//! shared message line every other state uses.
+//! lines under the field that every other state uses.
 //!
 //! # What this module deliberately does not do
 //!
@@ -166,6 +166,7 @@ use midgard::{avatar, Chrome, Theme};
 use crate::backend::{Password, Step};
 use crate::config::{GreeterConfig, MAX_FAILURE_DELAY_SECS};
 use crate::modules::focus::{self, FocusTarget};
+use crate::modules::notices::{Notice, NoticeKind, Notices};
 use crate::modules::power::{self, PowerAction};
 use crate::modules::session;
 use crate::modules::users::{Roster, User};
@@ -257,62 +258,6 @@ pub fn username_input_id() -> iced::advanced::widget::Id {
 // ---------------------------------------------------------------------------
 // Messages and effects
 // ---------------------------------------------------------------------------
-
-/// Whether a line of text tells the user that something went wrong. It only
-/// picks the color; no transition looks at it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoticeKind {
-    Info,
-    Error,
-}
-
-/// The line under the field, with its kind. It reads as its text wherever a
-/// `&str` will do, through [`std::ops::Deref`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Notice {
-    kind: NoticeKind,
-    text: String,
-    /// The greeter's own "Incorrect password." line, which is out of date as
-    /// soon as a login succeeds. greetd's lines and the greeter's other
-    /// errors are not marked.
-    refusal: bool,
-}
-
-impl Notice {
-    fn info(text: String) -> Self {
-        let kind = NoticeKind::Info;
-        Notice {
-            kind,
-            text,
-            refusal: false,
-        }
-    }
-
-    fn error(text: String) -> Self {
-        let kind = NoticeKind::Error;
-        Notice {
-            kind,
-            text,
-            refusal: false,
-        }
-    }
-
-    /// The error line for a wrong password.
-    fn refused(text: String) -> Self {
-        Notice {
-            refusal: true,
-            ..Notice::error(text)
-        }
-    }
-}
-
-impl std::ops::Deref for Notice {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        &self.text
-    }
-}
 
 /// Which tile was activated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,9 +535,9 @@ pub struct Reveal {
     username_field_open: bool,
     /// greetd's current question, or `None` when it has not asked one.
     prompt: Option<Prompt>,
-    /// The line under the field: greetd's info/error copy, the failure
+    /// The lines under the field: greetd's info/error copy, the failure
     /// countdown, or a transport failure.
-    message: Option<Notice>,
+    message: Notices,
     /// Failures **this boot**, for the escalating delay. Deliberately not
     /// reset by a successful attempt or a return to `Idle`: the point is to
     /// slow down a machine being guessed at, not to reward a lucky hit.
@@ -706,7 +651,7 @@ impl Reveal {
             username_input: String::new(),
             username_field_open: false,
             prompt: None,
-            message: None,
+            message: Notices::default(),
             failures: 0,
             delay_until: None,
             rejected_until: None,
@@ -893,7 +838,7 @@ impl Reveal {
             (State::Selecting, Message::TileChosen(choice)) => self.choose(choice, now),
             (State::Selecting, Message::UsernameChanged(value)) => {
                 self.username_input = value;
-                self.message = None;
+                self.message.clear();
                 self.mark_active(now)
             }
             (State::Selecting, Message::Submitted) => self.activate_focus(now),
@@ -921,7 +866,7 @@ impl Reveal {
             (State::Prompting, Message::Changed(password)) => {
                 // Assigning drops the previous buffer, which zeroizes it.
                 self.password = password;
-                self.message = None;
+                self.message.clear();
                 self.rejected_until = None;
                 self.mark_active(now)
             }
@@ -1012,7 +957,7 @@ impl Reveal {
         self.username = None;
         self.username_input.clear();
         self.prompt = None;
-        self.message = None;
+        self.message.clear();
         self.rejected_until = None;
         self.delay_until = None;
         self.state = State::Selecting;
@@ -1049,7 +994,7 @@ impl Reveal {
             Choice::NotListed => {
                 self.username_field_open = true;
                 self.focus = FocusTarget::Field;
-                self.message = None;
+                self.message.clear();
                 Effect::Focus(username_input_id())
             }
         }
@@ -1089,7 +1034,7 @@ impl Reveal {
 
     /// `Selecting` → `Creating`, for a named account.
     fn start_conversation(&mut self, username: String) -> Effect {
-        self.message = None;
+        self.message.clear();
         self.state = State::Creating;
         self.username = Some(username.clone());
         Effect::CreateSession(self.new_request(), username)
@@ -1106,7 +1051,7 @@ impl Reveal {
         // holds no secret at all.
         let password = std::mem::take(&mut self.password);
         self.state = State::Authenticating;
-        self.message = None;
+        self.message.clear();
         self.rejected_until = None;
         Effect::Respond(self.new_request(), Some(password))
     }
@@ -1150,7 +1095,7 @@ impl Reveal {
     /// greetd said something that needs no answer: show it, and tell greetd to
     /// go on.
     fn show_and_ack(&mut self, notice: Notice) -> Effect {
-        self.message = Some(notice);
+        self.message.push(notice);
         Effect::Respond(self.new_request(), None)
     }
 
@@ -1202,7 +1147,7 @@ impl Reveal {
 
         self.clear_secret();
         self.prompt = None;
-        self.message = self.message.take().filter(|notice| !notice.refusal);
+        self.message.drop_refusal();
         self.state = State::Starting;
         self.last_activity = now;
 
@@ -1269,7 +1214,7 @@ impl Reveal {
         } else {
             countdown_copy(delay)
         };
-        self.message = Some(Notice::refused(copy));
+        self.message.push(Notice::refused(copy));
         self.state = State::Delaying;
         Effect::Cancel(self.release_session())
     }
@@ -1301,7 +1246,7 @@ impl Reveal {
 
         // Redraw the countdown. `remaining` is rounded up so the copy never
         // says "0 s".
-        self.message = Some(Notice::refused(countdown_copy(remaining)));
+        self.message.count_down(countdown_copy(remaining));
         Effect::None
     }
 
@@ -1318,12 +1263,12 @@ impl Reveal {
             // tiles.
             return self.abandon(String::new(), now);
         };
-        let kept = self
-            .message
-            .take()
-            .filter(|_| self.base_failure_delay.is_zero());
+        let kept = std::mem::take(&mut self.message);
         let effect = self.start_conversation(username);
-        self.message = kept;
+        if self.base_failure_delay.is_zero() {
+            self.message = kept;
+            self.message.keep_from_earlier_login();
+        }
         effect
     }
 
@@ -1334,7 +1279,7 @@ impl Reveal {
     fn cancel(&mut self, now: Instant) -> Effect {
         self.clear_secret();
         self.prompt = None;
-        self.message = None;
+        self.message.clear();
         self.rejected_until = None;
         self.delay_until = None;
         self.state = State::Cancelling;
@@ -1353,9 +1298,7 @@ impl Reveal {
     /// `Cancelling`/`Idle` for a misconfiguration this rare.
     fn cancel_with(&mut self, now: Instant, copy: String) -> Effect {
         let effect = self.cancel(now);
-        if !copy.is_empty() {
-            self.message = Some(Notice::error(copy));
-        }
+        self.message.push(Notice::error(copy));
         effect
     }
 
@@ -1431,7 +1374,9 @@ impl Reveal {
         self.delay_until = None;
         // This login is over, so the next field has refused nothing.
         self.rejected_until = None;
-        self.message = (!copy.is_empty()).then(|| Notice::error(copy));
+        // Below what greetd said on the way here, which may be the reason.
+        self.message.drop_earlier();
+        self.message.push(Notice::error(copy));
         self.state = State::Selecting;
         self.last_activity = now;
 
@@ -1538,7 +1483,7 @@ impl Reveal {
         self.username_input.clear();
         self.username_field_open = false;
         self.prompt = None;
-        self.message = None;
+        self.message.clear();
         self.delay_until = None;
         self.rejected_until = None;
         self.state = State::Idle;
@@ -1817,43 +1762,54 @@ impl Reveal {
             }
         }
 
-        if let Some(message) = self.message_line() {
-            stack = stack.push(match self.message_kind() {
-                NoticeKind::Error => error_text(t, Chrome::Shell, message),
-                NoticeKind::Info => text(message)
-                    .font(ui_font_regular(t))
-                    .size(t.typography.role(TypeRole::Body).size)
-                    .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
-            });
+        let lines = self.message_lines();
+        if !lines.is_empty() {
+            let mut messages = column![].align_x(Center).spacing(t.sizes.pill_gap);
+            for (kind, line) in lines {
+                messages = messages.push(match kind {
+                    NoticeKind::Error => error_text(t, Chrome::Shell, line),
+                    NoticeKind::Info => text(line)
+                        .font(ui_font_regular(t))
+                        .size(t.typography.role(TypeRole::Body).size)
+                        .color(t.ground(Chrome::Shell).interaction.accent_text.into_iced()),
+                });
+            }
+            stack = stack.push(messages);
         }
 
         stack.into()
     }
 
-    /// The line under the field: [`Self::message`], or [`STILL_BUSY_COPY`]
-    /// while this login's `create_session` waits for greetd to answer older
-    /// requests.
+    /// The lines under the field, from top to bottom: [`Self::message`], or
+    /// [`STILL_BUSY_COPY`] alone while this login's `create_session` waits for
+    /// greetd to answer older requests. Waiting for an earlier login is not an
+    /// error: it can still go on by itself.
     ///
     /// Requests wait behind each other for the socket, so without this line a
     /// greetd that is still busy, or that never answers, would look like a
     /// login that does nothing. It is worked out on every draw rather than
     /// stored, so it goes away by itself when the old replies arrive and
     /// greetd turns to the new request.
-    fn message_line(&self) -> Option<&str> {
+    fn message_lines(&self) -> Vec<(NoticeKind, &str)> {
         if self.waits_for_older_replies() {
-            Some(STILL_BUSY_COPY)
+            vec![(NoticeKind::Info, STILL_BUSY_COPY)]
         } else {
-            self.message.as_deref()
+            self.message.lines().collect()
         }
     }
 
-    /// What kind of line [`Self::message_line`] is. Waiting for an earlier
-    /// login is not an error: it can still go on by itself.
+    /// The newest of [`Self::message_lines`].
+    #[cfg(test)]
+    fn message_line(&self) -> Option<&str> {
+        self.message_lines().last().map(|&(_, line)| line)
+    }
+
+    /// What kind of line [`Self::message_line`] is.
+    #[cfg(test)]
     fn message_kind(&self) -> NoticeKind {
-        match &self.message {
-            Some(notice) if !self.waits_for_older_replies() => notice.kind,
-            _ => NoticeKind::Info,
-        }
+        self.message_lines()
+            .last()
+            .map_or(NoticeKind::Info, |&(kind, _)| kind)
     }
 
     /// Whether this login's `create_session` is still behind older requests.
@@ -2525,8 +2481,7 @@ mod tests {
         assert_eq!(harness.reveal.failures, 1);
         assert!(harness
             .reveal
-            .message
-            .as_deref()
+            .message_line()
             .is_some_and(|copy| copy.contains("Incorrect password")));
 
         // Not yet.
@@ -2628,7 +2583,7 @@ mod tests {
             Some(harness.now + Duration::from_secs(60))
         );
         assert_eq!(
-            harness.reveal.message.as_deref(),
+            harness.reveal.message_line(),
             Some("Incorrect password. Try again in 60 s.")
         );
     }
@@ -2784,7 +2739,7 @@ mod tests {
         harness.choose_first_user().await;
         harness.type_and_submit(PASSWORD).await;
 
-        assert_eq!(harness.reveal.message.as_deref(), Some("Account expired"));
+        assert_eq!(harness.reveal.message_line(), Some("Account expired"));
         assert_eq!(
             harness.calls(),
             vec![
@@ -2806,7 +2761,7 @@ mod tests {
 
         assert_eq!(harness.reveal.state, State::Selecting);
         assert_eq!(
-            harness.reveal.message.as_deref(),
+            harness.reveal.message_line(),
             Some("failed to create session")
         );
         assert!(harness.reveal.password.is_empty());
@@ -2833,7 +2788,7 @@ mod tests {
 
         assert_eq!(harness.reveal.state, State::Selecting);
         assert_eq!(
-            harness.reveal.message.as_deref(),
+            harness.reveal.message_line(),
             Some("failed to start session")
         );
         assert!(!harness.effects.iter().any(|effect| effect == "Exit"));
@@ -3659,7 +3614,7 @@ mod tests {
         let start_effect = harness.reveal.update(harness.reply(step), harness.now);
 
         assert_eq!(harness.reveal.state, State::Starting);
-        assert_eq!(harness.reveal.message, None);
+        assert_eq!(harness.reveal.message_line(), None);
         assert!(matches!(start_effect, Effect::Start { .. }));
     }
 
@@ -4381,7 +4336,7 @@ mod tests {
             State::Selecting,
             "a stuck start_session returns to the tiles, not to rest and not to exit"
         );
-        assert!(harness.reveal.message.is_some());
+        assert!(harness.reveal.message_line().is_some());
         // A `cancel_session` does nothing once greetd has handled
         // `start_session` — the watchdog must not have tried it.
         assert!(
@@ -5281,7 +5236,7 @@ mod tests {
             Effect::CancelAndFocus(_, field) => assert!(field == username_input_id()),
             other => panic!("expected a cancel and the focus, got {other:?}"),
         }
-        assert_eq!(harness.reveal.message.as_deref(), Some("no"));
+        assert_eq!(harness.reveal.message_line(), Some("no"));
     }
 
     #[tokio::test]
@@ -5694,6 +5649,207 @@ mod tests {
             assert_eq!(harness.reveal.message_line(), Some(LINE));
             assert_eq!(harness.reveal.message_kind(), kind);
         }
+    }
+
+    // ---- Several messages in one login (issue #78) ------------------------
+
+    const LOCKED: &str = "The account is locked due to 3 failed logins.";
+    const MINUTES: &str = "(10 minutes left to unlock)";
+
+    /// Every line on the screen, from top to bottom.
+    fn lines(reveal: &Reveal) -> Vec<&str> {
+        reveal
+            .message_lines()
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect()
+    }
+
+    fn info(text: &str) -> Step {
+        Step::Info(text.to_string())
+    }
+
+    fn error(text: &str) -> Step {
+        Step::Error(text.to_string())
+    }
+
+    /// A login that has sent its password and waits for greetd.
+    async fn answering() -> Harness {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        drive_to(&mut harness, State::Authenticating).await;
+        harness
+    }
+
+    #[tokio::test]
+    async fn two_messages_in_a_row_are_both_shown_above_the_question() {
+        for state in [State::Creating, State::Authenticating] {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            drive_to(&mut harness, state).await;
+            answer_with(&mut harness, info(LOCKED));
+            answer_with(&mut harness, info(MINUTES));
+            answer_with(&mut harness, a_question());
+
+            assert_eq!(harness.reveal.state, State::Prompting);
+            assert_eq!(lines(&harness.reveal), [LOCKED, MINUTES], "{state:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_after_a_message_is_added_below_it() {
+        let mut harness = answering().await;
+        answer_with(&mut harness, info(LOCKED));
+        answer_with(&mut harness, error(MINUTES));
+
+        assert_eq!(lines(&harness.reveal), [LOCKED, MINUTES]);
+        assert_eq!(harness.reveal.message_kind(), NoticeKind::Error);
+    }
+
+    #[tokio::test]
+    async fn the_messages_stay_when_the_password_is_refused() {
+        let mut harness = answering().await;
+        answer_with(&mut harness, info(LOCKED));
+        answer_with(&mut harness, info(MINUTES));
+        answer_with(&mut harness, Step::Failed("No.".to_string()));
+        assert_eq!(
+            lines(&harness.reveal),
+            [LOCKED, MINUTES, "Incorrect password. Try again in 2 s."]
+        );
+
+        // The countdown changes its own line and no other.
+        harness.advance(Duration::from_secs(1));
+        let _ = harness
+            .reveal
+            .update(Message::FailureDelayElapsed, harness.now);
+        assert_eq!(
+            lines(&harness.reveal),
+            [LOCKED, MINUTES, "Incorrect password. Try again in 1 s."]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_messages_stay_when_a_login_ends_before_a_question() {
+        for step in [
+            Step::Failed("Account expired".to_string()),
+            Step::Unavailable("Account expired".to_string()),
+        ] {
+            let mut harness = Harness::new(password_ok(), &["jordan"]);
+            drive_to(&mut harness, State::Creating).await;
+            answer_with(&mut harness, info(LOCKED));
+            answer_with(&mut harness, step);
+
+            assert_eq!(harness.reveal.state, State::Selecting);
+            assert_eq!(lines(&harness.reveal), [LOCKED, "Account expired"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn old_messages_are_gone_when_a_new_login_starts() {
+        // After the failure delay.
+        let mut harness = answering().await;
+        answer_with(&mut harness, info(LOCKED));
+        answer_with(&mut harness, Step::Failed("No.".to_string()));
+        end_the_delay(&mut harness);
+        assert_eq!(harness.reveal.message, Notices::default());
+
+        // From the tiles.
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        drive_to(&mut harness, State::Creating).await;
+        answer_with(&mut harness, info(LOCKED));
+        answer_with(&mut harness, Step::Failed("Account expired".to_string()));
+        let _ = harness
+            .reveal
+            .update(Message::TileChosen(Choice::User(0)), harness.now);
+        assert_eq!(harness.reveal.message, Notices::default());
+    }
+
+    /// With no failure delay the old lines are still up while the new login
+    /// is created. The first thing greetd says to the new login removes them.
+    #[tokio::test]
+    async fn with_no_delay_the_next_logins_messages_replace_the_old_ones() {
+        let mut harness = refused_with_messages_and_no_delay().await;
+        assert_eq!(lines(&harness.reveal), [LOCKED, NO_WAIT_COPY]);
+
+        answer_with(&mut harness, info("first"));
+        answer_with(&mut harness, info("second"));
+        assert_eq!(lines(&harness.reveal), ["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn with_no_delay_an_accepted_retry_shows_nothing_of_the_refused_login() {
+        let mut harness = refused_with_messages_and_no_delay().await;
+        answer_with(&mut harness, Step::Success);
+        assert_eq!(harness.reveal.state, State::Starting);
+        assert!(lines(&harness.reveal).is_empty());
+    }
+
+    /// A login whose password was refused after a message, on a machine with
+    /// no failure delay, at the point where the new login is being created.
+    async fn refused_with_messages_and_no_delay() -> Harness {
+        let mut harness = Harness::with_config(
+            password_ok(),
+            &["jordan"],
+            no_delay(),
+            SavedState::default(),
+        );
+        drive_to(&mut harness, State::Authenticating).await;
+        answer_with(&mut harness, info(LOCKED));
+        answer_with(&mut harness, Step::Failed("No.".to_string()));
+        end_the_delay(&mut harness);
+        harness
+    }
+
+    #[tokio::test]
+    async fn past_the_limit_the_oldest_information_goes_first() {
+        let mut harness = answering().await;
+        answer_with(&mut harness, error("failed"));
+        for text in ["one", "two", "three", "four", "five"] {
+            answer_with(&mut harness, info(text));
+        }
+        assert_eq!(lines(&harness.reveal), ["failed", "three", "four", "five"]);
+    }
+
+    #[tokio::test]
+    async fn information_never_pushes_out_an_error() {
+        let mut harness = answering().await;
+        for text in ["a", "b", "c", "d"] {
+            answer_with(&mut harness, error(text));
+        }
+        answer_with(&mut harness, info("hint"));
+        assert_eq!(lines(&harness.reveal), ["a", "b", "c", "d"]);
+
+        // Among errors alone, the oldest goes, so that the screen stays
+        // bounded and the latest news is shown.
+        answer_with(&mut harness, error("e"));
+        assert_eq!(lines(&harness.reveal), ["b", "c", "d", "e"]);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_message_is_shown_once_where_it_came_last() {
+        let mut harness = answering().await;
+        for text in ["Place your finger", "Try again", "Place your finger"] {
+            answer_with(&mut harness, info(text));
+        }
+        assert_eq!(lines(&harness.reveal), ["Try again", "Place your finger"]);
+    }
+
+    #[tokio::test]
+    async fn a_very_long_message_is_cut_short() {
+        let mut harness = answering().await;
+        answer_with(&mut harness, info(&"\u{e9}".repeat(5000)));
+        let long = lines(&harness.reveal)[0].to_string();
+        assert_eq!(long.chars().count(), 200);
+        assert!(long.ends_with('\u{2026}'), "{long}");
+
+        answer_with(&mut harness, info("one\ntwo\nthree\nfour"));
+        assert_eq!(lines(&harness.reveal)[1], "one\ntwo three four");
+    }
+
+    #[tokio::test]
+    async fn an_empty_message_takes_no_line() {
+        let mut harness = answering().await;
+        answer_with(&mut harness, info(LOCKED));
+        answer_with(&mut harness, info(" \n "));
+        assert_eq!(lines(&harness.reveal), [LOCKED]);
     }
 
     // ---- Input routing ---------------------------------------------------

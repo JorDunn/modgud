@@ -9,6 +9,7 @@ pub mod battery;
 pub mod clock;
 pub mod focus;
 pub mod keyboard;
+pub mod notices;
 pub mod power;
 pub mod reveal;
 pub mod session;
