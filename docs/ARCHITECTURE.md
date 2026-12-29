@@ -751,7 +751,8 @@ file shows at the next selection or the next start.
     `~/.face` to a picture of another user, is fixed; see "Profile pictures".
     L-3, a typed name that showed whether an account exists, is fixed; "A hidden
     user list" says what greetd and PAM still tell. Still open: a file system that
-    never answers can delay the handoff (L-4), and three notes (I-1 to I-3).
+    never answers can delay the handoff (L-4), two notes (I-1 and I-2), and the
+    crate advisories that no compatible release clears (I-3).
 
 ## Recorded deviations
 
