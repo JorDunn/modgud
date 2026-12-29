@@ -133,13 +133,10 @@ impl PowerAction {
 pub const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
 /// The shortest gap between arming and confirming that counts as two
-/// deliberate acts (**M-1**: docs/REVIEW-v0.1.md). One Enter keypress reaches
-/// `modules::reveal::Reveal::update` **twice** while a text field still holds
-/// iced's own focus — once from `main.rs`'s global key listener, once from the
-/// field's own `on_submit` (see `modules::reveal::event_to_message`'s doc
-/// comment) — microseconds apart. A human's second, deliberate press is tens
-/// of milliseconds later at the very least, so this gap absorbs the
-/// double-delivery without touching the two-click UX §7 asks for.
+/// deliberate acts (**M-1**: docs/REVIEW-v0.1.md). A double click or a
+/// bouncing key is faster than this, and only asks again. It does not stand in
+/// for counting one press once: `modules::reveal::event_to_message` does
+/// that.
 pub const MIN_CONFIRM_GAP: Duration = Duration::from_millis(250);
 
 /// One action, armed and waiting for a repeat. Held by `modules::reveal::
@@ -166,8 +163,7 @@ impl Confirm {
 
     /// Whether at least [`MIN_CONFIRM_GAP`] has passed since [`Self::arm`] —
     /// **M-1**. `modules::reveal::activate_power` requires this before
-    /// honouring a second activation, so iced's own double-delivery of one
-    /// Enter keypress cannot both arm and confirm a power action.
+    /// honouring a second activation.
     pub fn is_ripe(&self, now: Instant) -> bool {
         now.duration_since(self.armed_at) >= MIN_CONFIRM_GAP
     }
@@ -329,9 +325,8 @@ mod tests {
 
     #[test]
     fn a_freshly_armed_confirm_is_not_yet_ripe() {
-        // This is the exact shape M-1 found: iced delivers one Enter
-        // keypress as two `Message::Submitted`s, microseconds apart. The
-        // first arms; the second must not be able to confirm.
+        // M-1's shape: two activations microseconds apart. The first arms;
+        // the second must not be able to confirm.
         let now = t0();
         let confirm = Confirm::arm(PowerAction::PowerOff, now);
         assert!(!confirm.is_ripe(now));

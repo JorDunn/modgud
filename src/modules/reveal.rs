@@ -1488,14 +1488,11 @@ impl Reveal {
         self.power_error = None;
 
         match self.power_confirm {
-            // M-1 (docs/REVIEW-v0.1.md): `confirm.is_ripe(now)` is the
-            // fix. Without it, iced's own double-delivery of one Enter
-            // keypress — see `event_to_message`'s doc comment — lets the
-            // *second* copy of a single press both arm and confirm, inside
-            // one `update` batch the user never sees a frame of. A
-            // same-action activation that arrives too soon falls through
-            // to the `_` arm below and simply re-arms, which is exactly
-            // what a genuine rapid double-click should also do.
+            // `confirm.is_ripe(now)`: a same-action activation that arrives
+            // too soon (a double click, a bouncing key) falls through to
+            // the `_` arm below and simply re-arms. One press arrives here
+            // once (see `event_to_message`), so this is not what keeps a
+            // single press from doing both.
             Some(confirm)
                 if confirm.action == action && confirm.is_ripe(now) && !confirm.is_expired(now) =>
             {
@@ -2085,8 +2082,9 @@ impl Reveal {
             .padding(field_padding(t))
             .width(Length::Fixed(t.sizes.popover_width))
             .style(style::text_input::prompt(t, Chrome::Shell))
-            .on_input(Message::UsernameChanged)
-            .on_submit(Message::Submitted);
+            // No `on_submit`: Enter comes from the window's key listener
+            // only. See `event_to_message`.
+            .on_input(Message::UsernameChanged);
         field.into()
     }
 
@@ -2096,8 +2094,7 @@ impl Reveal {
     fn answer_field(&self, t: &Theme, prompt: &Prompt) -> Element<'_, Message> {
         // Only `Prompting` accepts input: in `Authenticating` a response is
         // already in flight, and in `Delaying` the attempt is being waited
-        // out. `on_input`/`on_submit` being `None` is what iced reads as
-        // "disabled".
+        // out. `on_input` being `None` is what iced reads as "disabled".
         let accepting = self.state == State::Prompting;
 
         // The two prompt styles are distinct opaque closure types, so the
@@ -2122,7 +2119,7 @@ impl Reveal {
                 // zeroizing buffer and never copied again on this side.
                 Message::Changed(Password::new(value))
             }))
-            .on_submit_maybe(accepting.then_some(Message::Submitted))
+            // No `on_submit`, as in `Self::username_field`.
             .into()
     }
 }
@@ -2214,22 +2211,32 @@ fn step_kind(step: &Step) -> &'static str {
 /// function and can be unit-tested (there is no way to synthesise an
 /// `iced::Subscription`'s output without a running runtime).
 ///
-/// Note on Escape and Enter: iced's `text_input` *captures* both, so
-/// `main.rs`'s listener deliberately ignores the event status — a
-/// status-filtered listener would never see the Escape that dismisses the
-/// prompt. Enter therefore arrives twice while the field is focused (once
-/// here, once from the field's own `on_submit`); the second one lands in
-/// `Authenticating`, where every message is a no-op, which is exactly what
-/// [`tests::submitting_while_authenticating_is_a_no_op`] pins.
+/// Note on Escape: iced's `text_input` *captures* it, so `main.rs`'s listener
+/// deliberately ignores the event status — a status-filtered listener would
+/// never see the Escape that dismisses the prompt.
+///
+/// **This is the only place that makes [`Message::Submitted`] out of Enter**,
+/// so that one press is one message. The text fields have no `on_submit`: a
+/// focused field with one would publish a second copy of the same press, and
+/// with the ring on a power button the two copies would count as two
+/// activations. The listener hears Enter whether or not a field has iced's
+/// focus. A held key is one press too, so its repeats are dropped; without
+/// that, holding Enter would confirm a power action on its own.
 pub fn event_to_message(event: &iced::Event) -> Option<Message> {
     use iced::keyboard::{key::Named, Event as Keyboard, Key};
     use iced::mouse::Event as Mouse;
     use iced::touch::Event as Touch;
 
     match event {
-        iced::Event::Keyboard(Keyboard::KeyPressed { key, modifiers, .. }) => match key {
+        iced::Event::Keyboard(Keyboard::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        }) => match key {
             Key::Named(Named::Escape) => Some(Message::Dismissed),
-            Key::Named(Named::Enter) => Some(Message::Submitted),
+            // `then_some` is `None` for a repeat.
+            Key::Named(Named::Enter) => (!repeat).then_some(Message::Submitted),
             Key::Named(Named::Tab) => Some(Message::FocusMoved(if modifiers.shift() {
                 focus::Move::Previous
             } else {
@@ -3094,7 +3101,7 @@ mod tests {
             .update(Message::PowerChosen(PowerAction::Reboot), harness.now);
         // A real second click is deliberate and comes well after the first
         // — advance past `MIN_CONFIRM_GAP` (M-1) so this test models an
-        // actual repeat click, not iced's own double-delivery of one Enter.
+        // actual repeat click, not a double click.
         harness.advance(power::MIN_CONFIRM_GAP);
         let effect = harness
             .reveal
@@ -3106,14 +3113,10 @@ mod tests {
 
     #[tokio::test]
     async fn m1_one_enters_double_delivery_cannot_both_arm_and_confirm_a_power_action() {
-        // docs/REVIEW-v0.1.md M-1, traced exactly: iced delivers one Enter
-        // keypress as two `Message::Submitted`s at the same `Instant` while
-        // a text field still holds iced's own focus (see
-        // `event_to_message`'s doc comment). With the ring on
-        // `FocusTarget::Power`, both land in `activate_power` — before this
-        // fix, the first armed and the second, arriving microseconds
-        // later, read as "already ripe" and executed immediately, with no
-        // confirmation the user ever saw.
+        // docs/REVIEW-v0.1.md M-1: two activations at the same `Instant` are
+        // not two deliberate acts. Enter no longer arrives twice (see
+        // `one_enter_in_a_text_field_submits_once`); this pins the minimum
+        // gap that also covers a double click or a bouncing key.
         let mut harness = Harness::new(vec![], &["jordan"]);
         harness.send(Message::Woke).await;
         harness.reveal.focus = FocusTarget::Power(PowerAction::PowerOff);
@@ -3292,6 +3295,205 @@ mod tests {
 
         assert_eq!(harness.reveal.state, State::Prompting);
         assert_eq!(harness.calls().len(), 1, "no extra greetd call was made");
+    }
+
+    // ---- One key press is one message -------------------------------------
+
+    /// The messages one press of Enter produces, from both places that can
+    /// produce one: the widgets on screen, and then the window's own key
+    /// listener. The widgets are the real ones from [`Reveal::view`], with
+    /// iced's focus in `focused` (a text field), as `Effect::Focus` leaves it.
+    /// `repeat` is what a held key sends after its first event. Laid out with
+    /// the software renderer, so no display is needed.
+    fn press_enter(
+        reveal: &Reveal,
+        focused: Option<iced::widget::Id>,
+        repeat: bool,
+    ) -> Vec<Message> {
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::{operation, Tree};
+        use iced::advanced::{clipboard, layout, Layout, Shell};
+        use iced::keyboard::{key, Event as Keyboard, Key, Location, Modifiers};
+
+        let event = iced::Event::Keyboard(Keyboard::KeyPressed {
+            key: Key::Named(key::Named::Enter),
+            modified_key: Key::Named(key::Named::Enter),
+            physical_key: key::Physical::Code(key::Code::Enter),
+            location: Location::Standard,
+            modifiers: Modifiers::default(),
+            text: None,
+            repeat,
+        });
+        let renderer = iced::futures::executor::block_on(<iced::Renderer as Headless>::new(
+            iced::Font::DEFAULT,
+            iced::Pixels(16.0),
+            Some("tiny-skia"),
+        ))
+        .expect("the software renderer needs no display");
+        let theme = Theme::classic(midgard::theme::Mode::Dark);
+
+        let mut view = reveal.view(&theme);
+        let mut tree = Tree::new(view.as_widget());
+        let window = iced::Size::new(1280.0, 800.0);
+        let limits = layout::Limits::new(iced::Size::ZERO, window);
+        let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        if let Some(id) = focused {
+            let mut focus = operation::focusable::focus::<()>(id);
+            view.as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut focus);
+        }
+
+        let mut messages = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        view.as_widget_mut().update(
+            &mut tree,
+            &event,
+            Layout::new(&node),
+            iced::mouse::Cursor::Unavailable,
+            &renderer,
+            &mut clipboard::Null,
+            &mut shell,
+            &iced::Rectangle::with_size(window),
+        );
+        messages.extend(event_to_message(&event));
+        messages
+    }
+
+    /// Delivers one press of Enter and returns the power actions it ran.
+    fn enter_runs(
+        harness: &mut Harness,
+        focused: Option<iced::widget::Id>,
+        repeat: bool,
+    ) -> Vec<PowerAction> {
+        press_enter(&harness.reveal, focused, repeat)
+            .into_iter()
+            .filter_map(
+                |message| match harness.reveal.update(message, harness.now) {
+                    Effect::Power(action) => Some(action),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    /// The three ways to have the ring on "Shut down", each with the text
+    /// field that still holds iced's focus there, if there is one.
+    async fn on_the_power_off_button() -> Vec<(&'static str, Harness, Option<iced::widget::Id>)> {
+        let hidden = GreeterConfig {
+            show_user_list: false,
+            ..GreeterConfig::default()
+        };
+        let mut cases = vec![
+            ("the user list", Harness::new(vec![], &["jordan"]), None),
+            (
+                "the Not listed? name field",
+                Harness::new(vec![], &["jordan"]),
+                Some(username_input_id()),
+            ),
+            (
+                "the hidden user list",
+                Harness::with_config(vec![], &["jordan"], hidden, SavedState::default()),
+                Some(username_input_id()),
+            ),
+        ];
+        for (name, harness, field) in &mut cases {
+            harness.send(Message::Woke).await;
+            if *name == "the Not listed? name field" {
+                assert!(field.is_some());
+                harness.send(Message::TileChosen(Choice::NotListed)).await;
+            }
+            while harness.reveal.focus != FocusTarget::Power(PowerAction::PowerOff) {
+                harness.send(Message::FocusMoved(focus::Move::Next)).await;
+            }
+        }
+        cases
+    }
+
+    #[tokio::test]
+    async fn the_enter_after_a_confirming_one_only_asks_again() {
+        for (name, mut harness, field) in on_the_power_off_button().await {
+            let mut ran = Vec::new();
+            for _ in 0..3 {
+                ran.extend(enter_runs(&mut harness, field.clone(), false));
+                harness.advance(Duration::from_millis(800));
+            }
+
+            assert_eq!(ran, vec![PowerAction::PowerOff], "{name}");
+            assert!(harness.reveal.power_confirm.is_some(), "{name}");
+
+            // The second deliberate press since the action ran.
+            assert_eq!(
+                enter_runs(&mut harness, field, false),
+                vec![PowerAction::PowerOff],
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_enter_is_one_press() {
+        for (name, mut harness, field) in on_the_power_off_button().await {
+            let mut ran = enter_runs(&mut harness, field.clone(), false);
+            // Past niri's repeat delay, then a few repeats.
+            harness.advance(Duration::from_millis(600));
+            for _ in 0..5 {
+                ran.extend(enter_runs(&mut harness, field.clone(), true));
+                harness.advance(Duration::from_millis(40));
+            }
+
+            assert_eq!(ran, vec![], "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_power_action_can_be_tried_again() {
+        for (name, mut harness, field) in on_the_power_off_button().await {
+            for round in 0..2 {
+                assert_eq!(enter_runs(&mut harness, field.clone(), false), vec![]);
+                harness.advance(power::MIN_CONFIRM_GAP);
+                assert_eq!(
+                    enter_runs(&mut harness, field.clone(), false),
+                    vec![PowerAction::PowerOff],
+                    "{name}, round {round}"
+                );
+                harness
+                    .send(Message::PowerCompleted(Err("logind said no".to_string())))
+                    .await;
+                assert!(harness.reveal.power_error.is_some(), "{name}");
+                harness.advance(Duration::from_millis(800));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn one_enter_in_a_text_field_submits_once() {
+        let mut harness = Harness::new(password_ok(), &["jordan"]);
+        harness.send(Message::Woke).await;
+        harness.send(Message::TileChosen(Choice::NotListed)).await;
+        harness
+            .send(Message::UsernameChanged("jordan".to_string()))
+            .await;
+
+        let typed_name = press_enter(&harness.reveal, Some(username_input_id()), false);
+        assert!(
+            matches!(typed_name.as_slice(), [Message::Submitted]),
+            "{typed_name:?}"
+        );
+        harness.send(Message::Submitted).await;
+        assert_eq!(harness.reveal.state, State::Prompting);
+
+        harness
+            .send(Message::Changed(Password::new(PASSWORD.to_string())))
+            .await;
+        let password = press_enter(&harness.reveal, Some(password_input_id()), false);
+        assert!(
+            matches!(password.as_slice(), [Message::Submitted]),
+            "{password:?}"
+        );
+        for message in password {
+            harness.send(message).await;
+        }
+        assert!(harness.calls().contains(&Call::Respond { secret: true }));
     }
 
     // ---- Sessions and the Starting handoff --------------------------------
