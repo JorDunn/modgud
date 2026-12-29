@@ -440,6 +440,9 @@ do not work. The limits are:
 
 The path may be a link to the image, but not a pipe, a device or a folder.
 
+On a machine with little memory Modgud leaves out a picture that would not fit,
+also one within these limits. A smaller image needs less.
+
 Only root should be able to write this file and the folder it is in. If you name
 a file that an ordinary user can write, that user chooses what everybody sees on
 the login screen.
@@ -480,6 +483,10 @@ Know this before you use it:
 - A user can fill the disk through their own folder. Modgud sets no limit.
 - If you delete an account, delete its folder too. Otherwise the next account
   with the same user ID gets the old image.
+
+If the login screen is killed while it loads users' pictures, for example because
+the machine runs out of memory, it comes back without them. They load again
+after the next login.
 
 Modgud writes one line to its log when it does not use a file. See "Reading
 the log" above.

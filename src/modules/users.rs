@@ -35,6 +35,7 @@
 //! picture cannot try a candidate without a home directory. Both `Shell` and `HomeDirectory` are real, standard
 //! `org.freedesktop.Accounts.User` properties (the same ones a live `busctl
 //! introspect` against accounts-daemon shows).
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use iced::futures::{SinkExt, Stream};
@@ -44,6 +45,7 @@ use midgard::avatar::{initials_from, Avatar};
 use rustix::io::Errno;
 
 use crate::config::GreeterConfig;
+use crate::picture_loads::PictureLoads;
 use crate::user_wallpaper::{self, Bounds, NotUsed};
 
 /// uid range §7 tiles are drawn from (`docs/ARCHITECTURE.md`, "Decisions",
@@ -194,7 +196,7 @@ pub enum Discovered {
 ///
 /// Called once from `main.rs`'s `boot()` as a `Task::run`. The list does not
 /// wait for any picture, so a slow file cannot keep the tiles away.
-pub fn discover(config: GreeterConfig) -> impl Stream<Item = Discovered> {
+pub fn discover(config: GreeterConfig, loads: PictureLoads) -> impl Stream<Item = Discovered> {
     // A stream that is written like a function: each `send` hands one item to
     // iced, which turns it into a message.
     iced::stream::channel(1, async move |steps| {
@@ -207,7 +209,7 @@ pub fn discover(config: GreeterConfig) -> impl Stream<Item = Discovered> {
                 discover_via_passwd()
             }
         };
-        report(rows, &config, steps).await;
+        report(rows, &config, loads, steps).await;
     })
 }
 
@@ -216,6 +218,7 @@ pub fn discover(config: GreeterConfig) -> impl Stream<Item = Discovered> {
 async fn report(
     rows: Vec<Row>,
     config: &GreeterConfig,
+    loads: PictureLoads,
     mut steps: iced::futures::channel::mpsc::Sender<Discovered>,
 ) {
     let rows = filter(rows, config);
@@ -236,6 +239,7 @@ async fn report(
             load_pictures(
                 &rows,
                 ALL_PICTURES_MAX_BYTES,
+                &loads,
                 |name, picture| {
                     let (width, height) = picture.dimensions();
                     let handle = Handle::from_rgba(width, height, picture.into_raw());
@@ -478,15 +482,26 @@ fn to_user(row: &Row) -> User {
 
 /// Loads the picture of each row, one at a time, until all of them together
 /// would take more than `left` bytes. `found` gets each picture with its
-/// user's name, and `log` one line for each picture that is not used.
+/// user's name, and `log` one line for each picture that is not used, or one
+/// for all of them when no file may be opened.
 fn load_pictures(
     rows: &[Row],
     mut left: usize,
+    loads: &PictureLoads,
     mut found: impl FnMut(&str, RgbaImage),
     mut log: impl FnMut(String),
 ) {
+    // Held until the last one is done, and dropped there: `_` alone would drop
+    // it at once.
+    let _loading = match loads.users_files() {
+        Ok(loading) => loading,
+        Err(reason) => {
+            log(format!("the profile pictures are not loaded: {reason}"));
+            return;
+        }
+    };
     for row in rows {
-        if let Some(picture) = load_picture(row, left, &mut log) {
+        if let Some(picture) = load_picture(row, left, loads, &mut log) {
             left = left.saturating_sub(picture.as_raw().len());
             found(&row.name, picture);
         }
@@ -494,7 +509,12 @@ fn load_pictures(
 }
 
 /// The first usable picture of one user: the `IconFile`, then `~/.face`.
-fn load_picture(row: &Row, left: usize, log: &mut impl FnMut(String)) -> Option<RgbaImage> {
+fn load_picture(
+    row: &Row,
+    left: usize,
+    loads: &PictureLoads,
+    log: &mut impl FnMut(String),
+) -> Option<RgbaImage> {
     let configured = row.icon_file.clone();
     // accounts-daemon may name `~/.face` as the `IconFile`. Once is enough.
     let face = row
@@ -526,7 +546,9 @@ fn load_picture(row: &Row, left: usize, log: &mut impl FnMut(String)) -> Option<
             }
         };
         // A decoder may panic on a damaged file. That costs this picture only.
-        let decoded = std::panic::catch_unwind(|| decode_avatar(bytes))
+        // `AssertUnwindSafe` is a promise that nobody uses what the panic left
+        // half done: only `loads` is still used, and it is ready for that.
+        let decoded = std::panic::catch_unwind(AssertUnwindSafe(|| decode_avatar(bytes, loads)))
             .unwrap_or_else(|_| Err("reading it failed".to_string()));
         match decoded {
             Ok(picture) if picture.as_raw().len() <= left => return Some(picture),
@@ -575,18 +597,15 @@ fn read_picture(path: &Path) -> Result<Vec<u8>, NotRead> {
 
 /// Checks and decodes one picture, and scales it to at most
 /// [`AVATAR_MAX_DIMENSION`].
-fn decode_avatar(file: Vec<u8>) -> Result<RgbaImage, String> {
-    let image = user_wallpaper::decode_checked(file, &PICTURE)?;
-    let image = if image.width() > AVATAR_MAX_DIMENSION || image.height() > AVATAR_MAX_DIMENSION {
-        image.resize(
-            AVATAR_MAX_DIMENSION,
-            AVATAR_MAX_DIMENSION,
-            image::imageops::FilterType::CatmullRom,
-        )
-    } else {
-        image
-    };
-    Ok(image.to_rgba8())
+fn decode_avatar(file: Vec<u8>, loads: &PictureLoads) -> Result<RgbaImage, String> {
+    user_wallpaper::decode_checked(file, &PICTURE, loads, |image| {
+        let largest = AVATAR_MAX_DIMENSION;
+        if image.width() <= largest && image.height() <= largest {
+            return image.to_rgba8();
+        }
+        let filter = image::imageops::FilterType::CatmullRom;
+        image.resize(largest, largest, filter).to_rgba8()
+    })
 }
 
 #[cfg(test)]
@@ -600,8 +619,14 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::picture_loads::tests::State;
     use crate::user_wallpaper::tests::encoded;
     use rustix::fs::{FileType, Mode};
+
+    /// [`super::decode_avatar`] with all the memory it wants.
+    fn decode_avatar(file: Vec<u8>) -> Result<RgbaImage, String> {
+        super::decode_avatar(file, &PictureLoads::roomy(Path::new("/nowhere")))
+    }
 
     fn row(name: &str, uid: u32, shell: &str) -> Row {
         Row {
@@ -971,10 +996,15 @@ mod tests {
 
     /// The pictures that load, and the log lines.
     fn load(rows: &[Row], budget: usize) -> (Vec<Shown>, Vec<String>) {
+        load_with(rows, budget, &State::new().start())
+    }
+
+    fn load_with(rows: &[Row], budget: usize, loads: &PictureLoads) -> (Vec<Shown>, Vec<String>) {
         let (mut pictures, mut lines) = (Vec::new(), Vec::new());
         load_pictures(
             rows,
             budget,
+            loads,
             |name, picture| pictures.push((name.to_string(), picture.dimensions())),
             |line| lines.push(line),
         );
@@ -1095,6 +1125,36 @@ mod tests {
         assert!(lines[0].contains("over 16 MiB"), "{lines:?}");
     }
 
+    #[test]
+    fn when_memory_is_short_each_picture_that_is_left_out_gives_one_line() {
+        let home = Home::new("short");
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+        let rows = ["ada", "bob"].map(|name| home.row(name, None));
+        let state = State::new();
+        let short = PictureLoads::on_a_machine_with(&state.0, Some(1024 * 1024));
+        let (pictures, lines) = load_with(&rows, ALL_PICTURES_MAX_BYTES, &short);
+        assert!(pictures.is_empty());
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].contains("for bob is not used: too little memory"));
+        assert!(!state.has_marker());
+    }
+
+    #[test]
+    fn a_start_after_one_that_ended_while_loading_shows_initials() {
+        let home = Home::new("after-a-kill");
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+        let rows = ["ada", "bob"].map(|name| home.row(name, None));
+        let state = State::new();
+        state.killed_while_loading();
+        let (pictures, lines) = load_with(&rows, ALL_PICTURES_MAX_BYTES, &state.start());
+        assert!(pictures.is_empty());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+
+        state.start().handed_over();
+        let (pictures, _) = load_with(&rows, ALL_PICTURES_MAX_BYTES, &state.start());
+        assert_eq!(pictures.len(), 2);
+    }
+
     /// The tiles must not wait for a file.
     #[tokio::test]
     async fn the_users_are_listed_before_their_pictures() {
@@ -1103,7 +1163,8 @@ mod tests {
         std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
         let rows = vec![home.row("ada", None)];
         let steps = iced::stream::channel(1, async move |steps| {
-            report(rows, &GreeterConfig::default(), steps).await;
+            let state = State::new();
+            report(rows, &GreeterConfig::default(), state.start(), steps).await;
         });
 
         let steps: Vec<Discovered> = steps.collect().await;

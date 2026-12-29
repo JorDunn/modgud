@@ -28,6 +28,7 @@ use crate::modules::power::{self, PowerAction};
 use crate::modules::reveal::{Choice, Effect, Message, Reveal};
 use crate::modules::session::Session;
 use crate::modules::users::{Roster, User};
+use crate::picture_loads::PictureLoads;
 use crate::system_theme::tests::Machine;
 use crate::user_wallpaper::tests::{encoded, Shared};
 use crate::{state_file, user_wallpaper, Greeter, GreeterConfig};
@@ -437,7 +438,7 @@ async fn the_background_follows_the_selected_user() {
     let _ = greeter.update(crate::Message::Reveal(Message::Woke));
     let _ = greeter.update(crate::Message::Reveal(Message::TileFocused(1)));
     let uid = shared.uid + 1;
-    let loaded = user_wallpaper::load(&shared.dir, uid);
+    let loaded = user_wallpaper::load(&shared.dir, uid, &PictureLoads::roomy(&shared.dir));
     let _ = greeter.update(crate::Message::UserWallpaperLoaded(uid, loaded));
     greeter.backdrop.advance(&greeter.theme, later(half * 3));
     let bob = background(&mut renderer, &greeter);
@@ -447,7 +448,7 @@ async fn the_background_follows_the_selected_user() {
 
 /// Hands the greeter the picture it asked for, and returns the picture's id.
 fn after_the_load(greeter: &mut Greeter, uid: u32, shared: &Shared) -> iced::advanced::image::Id {
-    let loaded = user_wallpaper::load(&shared.dir, uid);
+    let loaded = user_wallpaper::load(&shared.dir, uid, &PictureLoads::roomy(&shared.dir));
     let id = loaded.as_ref().unwrap().id();
     let _ = greeter.update(crate::Message::UserWallpaperLoaded(uid, loaded));
     id

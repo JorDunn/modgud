@@ -20,14 +20,14 @@ Nothing was found that lets anybody log in without a password, read a password, 
 run code as the greeter. The checks on opening and decoding a user's file held
 against everything that was tried.
 
-There are 8 findings: one Medium, four Low, three Info. **M-1 should be fixed
-before the first release.** On a machine with about 2 GB of memory or less, one user's
-files can end the greeter each time it starts, and then nobody can log in on that screen. The
-others can wait.
+There are 8 findings: one Medium, four Low, three Info. **M-1 had to be fixed
+before the first release, and is.** On a machine with about 2 GB of memory or less, one
+user's files could end the greeter each time it started, and then nobody could log in on
+that screen. The others can wait.
 
 | # | Severity | Label | Title | Confirmed by |
 |---|---|---|---|---|
-| M-1 | Medium | **fix before release** | One user's pictures can use up the memory of a small machine and end the login screen each time | run in part, rest read |
+| M-1 | Medium | **fixed** ([#64](https://github.com/MidgardDesktop/modgud/issues/64)) | One user's pictures can use up the memory of a small machine and end the login screen each time | run in part, rest read |
 | L-1 | Low | **fixed** ([#63](https://github.com/MidgardDesktop/modgud/issues/63)) | The machine's wallpaper is loaded without the limits that users' pictures have | run |
 | L-2 | Low | should-fix | A link at `~/.face` shows a picture that only the greeter may read | run |
 | L-3 | Low | should-fix | With the user list hidden, a typed name still shows whether the account exists | run |
@@ -70,7 +70,23 @@ for every crafted JPEG below that is under that size (read in its source, not ru
 
 ### M-1: one user's pictures can use up the memory of a small machine
 
-**Medium. Fix before the first release.**
+**Medium. Fixed** in [#64](https://github.com/MidgardDesktop/modgud/issues/64).
+`src/picture_loads.rs` compares the sum of each file with the memory that is available,
+keeps 512 MiB free, and lets the loads take turns when memory is short. A marker in the
+state folder keeps users' pictures out of the start after one that ended during a load,
+until somebody has logged in. `docs/ARCHITECTURE.md`, "Memory for the pictures", has the
+rules and the reasons.
+
+The failure was reproduced first, in a VM with 1.3 GB of memory, no swap and greetd
+0.10.3: with the code before the fix, the kernel killed the greeter and systemd started
+it again every 14 seconds, for the 45 seconds that it was watched. So points 1 and 2 under
+"What happens then" were seen, for slow rounds. With the fix and the same files the login screen came up at each of
+several starts, also after a greeter that was killed during a load.
+
+*What remains:* the marker does not cover the machine's own wallpaper, and another program
+that takes a great deal of memory during a load can still end the greeter, but not twice
+without a login in between. Real graphics hardware was not tried. The rest of this section
+describes the code at the reviewed commit, and is kept as history.
 
 **Where:** `src/user_wallpaper.rs:75` (`MAX_MEMORY`, 560 MiB),
 `src/modules/users.rs:82` (`PICTURE`, 128 MiB), `src/main.rs:319-343` (the machine's
@@ -92,13 +108,19 @@ pictures:
 | Machine's wallpaper, 7680 x 4320 JPEG, not cached | 383 MiB | 757 to 864 MiB (17 runs) | 1016 MiB (6 runs) | 1071 MiB |
 | Machine's wallpaper, 7680 x 7680 JPEG, not cached | 662 MiB | 966 to 1140 MiB (10 runs) | **1296 MiB** (12 runs) | 1350 MiB |
 | Machine's wallpaper, 7680 x 7680 PNG, not cached | 752 MiB | 876 to 1001 MiB (4 runs) | not tried | 1440 MiB |
-| Machine's wallpaper, cached | 32 MiB | 635 MiB (1 run) | not tried | 720 MiB |
+| Machine's wallpaper, cached | 32 MiB | 635 MiB (1 run) | not tried | 720 MiB; 744 MiB for a 7680 x 7680 image |
+
+**The bounds for the machine's wallpaper hold only for the files that were measured**
+(corrected on 2026-12-28). Each is what that one file took alone, plus the 688 MiB. A
+larger file with the same sides takes more: a 7680 x 7680 JPEG of 125 MB peaked at
+1414 MiB next to the users' files, above the 1350 given. The 720 MiB for a cached image
+are for 7680 x 4320. A cached 7680 x 7680 image is 3840 x 3840 pixels, which take 56 MiB.
 
 **The peak depends on how the loads overlap.** The machine's wallpaper needs the most
 near its end, when it is scaled, and a user's wallpaper while it is decoded. When the
 users' files started 0.5 to 5 seconds later, the two came closer together, and the
-result was between 635 and 1296 MiB. The upper bound is the machine's wallpaper alone
-plus the 688 MiB that the two limits for users' files allow; at most 8 MiB of finished
+result was between 635 and 1296 MiB. For the measured files, the upper bound is the
+machine's wallpaper alone plus the 688 MiB that the two limits for users' files allow; at most 8 MiB of finished
 pictures can come on top. It was not reached.
 
 *Since the fix for L-1*, the machine's wallpaper takes at most 640 MiB, so the bound for
@@ -439,7 +461,8 @@ decompressors.** There are 15 entries for others:
 
 -   **The real login screen.** Nothing here ran against greetd, niri or a real display,
     and no VM was used. What greetd and systemd do in M-1 and L-4 was read in the source
-    of greetd 0.10.3 and in Arch's unit file.
+    of greetd 0.10.3 and in Arch's unit file. (For M-1 it was run later, in a VM, with the
+    fix.)
 -   **Memory on the graphics side**, and the whole greeter's memory in the worst case of
     M-1. The figures are for the loading code alone, and the totals for the whole greeter
     are sums.

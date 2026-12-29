@@ -611,8 +611,9 @@ pub mod tests {
         chunk, damaged, finish_with_groups, jpeg_in_a_segment, lossless, lossy, png_chunk,
         progressive_jpeg, segment, webp, webp_with_groups, Random,
     };
+    use crate::user_wallpaper::tests::decode;
     use crate::user_wallpaper::tests::encoded;
-    use crate::user_wallpaper::{decode, MAX_MEMORY, MAX_SIDE, SCALING_BYTES};
+    use crate::user_wallpaper::{MAX_MEMORY, MAX_SIDE, SCALING_BYTES};
     use image::{ImageDecoder, ImageReader, ImageResult};
     use std::io::Cursor;
     use std::path::PathBuf;

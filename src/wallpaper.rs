@@ -86,8 +86,9 @@ use std::pin::Pin;
 use std::time::SystemTime;
 
 use iced::widget::image::Handle;
-use image::{DynamicImage, RgbaImage};
+use image::DynamicImage;
 
+use crate::picture_loads::PictureLoads;
 use crate::user_wallpaper::{self, Bounds, NotUsed};
 
 /// Cache-format magic + version, the first 8 bytes of the cache file. Bump
@@ -139,8 +140,21 @@ const CACHE_FILE_NAME: &str = "wallpaper.rgba";
 /// failure, which is silent) and why `Handle::from_rgba` specifically.
 /// `named_by_config` says whether the config asked for `path`; see
 /// [`is_worth_a_warning`].
-pub fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Handle> {
-    match try_load(path, state_dir) {
+pub fn load(
+    path: &Path,
+    state_dir: &Path,
+    named_by_config: bool,
+    loads: &PictureLoads,
+) -> Option<Handle> {
+    // A decoder may panic on a damaged file. Caught here, it is one more reason
+    // for the log. The panic itself is kept out of it on this thread, so nothing
+    // else would say that something went wrong. `AssertUnwindSafe` is a promise
+    // that nobody uses what the panic left half done: only `loads` is still
+    // used, and it is ready for that.
+    let work = std::panic::AssertUnwindSafe(|| try_load(path, state_dir, loads));
+    let loaded = std::panic::catch_unwind(work)
+        .unwrap_or_else(|_| Err(NotUsed::Refused("reading it failed".to_string())));
+    match loaded {
         Ok(handle) => Some(handle),
         Err(why) => {
             if let Some(line) = warning(path, why, named_by_config) {
@@ -169,7 +183,7 @@ fn warning(path: &Path, why: NotUsed, named_by_config: bool) -> Option<String> {
     ))
 }
 
-fn try_load(path: &Path, state_dir: &Path) -> Result<Handle, NotUsed> {
+fn try_load(path: &Path, state_dir: &Path, loads: &PictureLoads) -> Result<Handle, NotUsed> {
     // Opened, but not read yet: on a cache hit the source image's bytes are
     // never read at all — its (path, mtime, size) key is all that's needed to
     // know the cache is still current. The key comes from the open file and not
@@ -191,25 +205,18 @@ fn try_load(path: &Path, state_dir: &Path) -> Result<Handle, NotUsed> {
     // The slow path: full decode, downscale to the cap, then remember the
     // result for next time.
     let bytes = user_wallpaper::read(file, MAX_FILE_BYTES).map_err(NotUsed::Refused)?;
-    // A decoder may panic on a damaged file. Caught here, it is one more reason
-    // for the log.
-    let decoded = std::panic::catch_unwind(|| decode(bytes))
-        .unwrap_or_else(|_| Err("reading it failed".to_string()));
-    let rgba = decoded.map_err(NotUsed::Refused)?;
+    let rgba = user_wallpaper::decode_checked(bytes, &MACHINE, loads, |image| {
+        let rgba = scale_to_cap(image, MAX_DIMENSION).into_rgba8();
+        // In here, because the sum counts the copy for the cache too.
+        if let Some(key) = key {
+            let (width, height) = rgba.dimensions();
+            write_cache(&cache_path, &encode_cache(key, width, height, &rgba));
+        }
+        rgba
+    });
+    let rgba = rgba.map_err(NotUsed::Refused)?;
     let (width, height) = rgba.dimensions();
-    let pixels = rgba.into_raw();
-
-    if let Some(key) = key {
-        write_cache(&cache_path, &encode_cache(key, width, height, &pixels));
-    }
-
-    Ok(Handle::from_rgba(width, height, pixels))
-}
-
-/// Checks and decodes the file, and scales the picture to [`MAX_DIMENSION`].
-fn decode(file: Vec<u8>) -> Result<RgbaImage, String> {
-    let image = user_wallpaper::decode_checked(file, &MACHINE)?;
-    Ok(scale_to_cap(image, MAX_DIMENSION).into_rgba8())
+    Ok(Handle::from_rgba(width, height, rgba.into_raw()))
 }
 
 /// The most that [`load`] takes next to the decoded pixels of an image of this
@@ -328,10 +335,11 @@ pub fn load_task(
     path: PathBuf,
     state_dir: PathBuf,
     named_by_config: bool,
+    loads: PictureLoads,
 ) -> Pin<Box<dyn Future<Output = Option<Handle>> + Send>> {
     Box::pin(async move {
         on_a_thread(MACHINE_THREAD, move || {
-            load(&path, &state_dir, named_by_config)
+            load(&path, &state_dir, named_by_config, &loads)
         })
         .await
         .flatten()
@@ -377,6 +385,16 @@ mod tests {
     use image::ImageFormat;
     use rustix::fs::Mode;
     use std::io::Cursor;
+
+    /// [`super::load`] with all the memory it wants.
+    fn load(path: &Path, state_dir: &Path, named_by_config: bool) -> Option<Handle> {
+        let loads = PictureLoads::roomy(state_dir);
+        super::load(path, state_dir, named_by_config, &loads)
+    }
+
+    fn try_load(path: &Path, state_dir: &Path) -> Result<Handle, NotUsed> {
+        super::try_load(path, state_dir, &PictureLoads::roomy(state_dir))
+    }
 
     /// A tiny (2×2) valid PNG, built in memory with the same `image` crate
     /// we're testing the decode side of — no fixture file committed to the
@@ -787,6 +805,29 @@ mod tests {
         assert_eq!(machine.load(), Some((6, 4)));
         set_time(time + std::time::Duration::from_secs(1));
         assert_eq!(machine.load(), None);
+    }
+
+    /// The cache needs no decoder, so it still gives the picture.
+    #[test]
+    fn when_memory_is_short_only_a_cached_image_shows() {
+        let machine = Machine::new("short");
+        std::fs::write(machine.image(), encoded(6, 4, ImageFormat::Png)).unwrap();
+        let short = PictureLoads::on_a_machine_with(&machine.dir, Some(MIB));
+        let why = super::try_load(&machine.image(), &machine.dir, &short).map(|_| ());
+        let line = warning(&machine.image(), why.unwrap_err(), false).unwrap();
+        assert!(line.contains("too little memory"), "{line}");
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(machine.load(), Some((6, 4)));
+        assert!(super::load(&machine.image(), &machine.dir, false, &short).is_some());
+    }
+
+    /// The panic comes from the look at the memory, so from outside a decoder.
+    #[test]
+    fn a_panic_anywhere_in_the_load_gives_no_picture() {
+        let machine = Machine::new("panic");
+        std::fs::write(machine.image(), encoded(6, 4, ImageFormat::Png)).unwrap();
+        let loads = PictureLoads::that_panics(&machine.dir);
+        assert!(super::load(&machine.image(), &machine.dir, false, &loads).is_none());
     }
 
     // ---- The limits ------------------------------------------------------
