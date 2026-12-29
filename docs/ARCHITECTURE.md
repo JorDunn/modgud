@@ -24,8 +24,8 @@ Binding. Each row is the current behavior.
 | Displays | The window opens on one output, which niri picks. The others show the background color in the greeter's niri config, a dark `#0C0A00` whatever the theme is (see "Recorded deviations"). Scaling is iced's job; the laptop lid is niri's. |
 | Sessions | One session by default, from `session-command` (`niri-session`). With `show-sessions = true`, the list comes from `/usr/share/wayland-sessions/*.desktop`, and falls back to `session-command` when that yields nothing. Session pills show only while picking a user, and only when there is more than one session. |
 | Session commands | `Exec` follows the quoting, escaping and field code rules of [Desktop Entry Specification 1.5](https://specifications.freedesktop.org/desktop-entry/1.5/exec-variables.html); `session-command` follows the quoting rules only. A file whose `Exec` cannot be parsed is skipped with a warning; such a `session-command` gives way to the default. Each argument is quoted for the shell greetd runs it with. |
-| Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. `show-user-list = false` (default `true`) hides every tile. With no tiles to show, for that reason or any other, the username field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
-| User discovery | AccountsService on the system bus. On any failure, the whole list comes from `/etc/passwd` instead. |
+| Users | One tile per account with a uid from 1000 to 60000 and a real login shell, minus `hide-users`, system accounts and accounts that AccountsService reports as locked. "Not listed?" opens a username field. `show-user-list = false` (default `true`) hides every tile, and nothing shows whether a typed name has an account: see "A hidden user list". With no tiles to show, for that reason or any other, the username field opens directly. Hiding a user is cosmetic: greetd and PAM decide who can log in. |
+| User discovery | AccountsService on the system bus. On any failure, the whole list comes from `/etc/passwd` instead. With `show-user-list = false`, neither is asked. |
 | Avatars | The AccountsService icon, then `~/.face`, then an initials disc. JPEG, PNG or WebP. File size, sides and the memory of one decode and of all pictures together are capped, because this reads user-supplied files before login: see "Profile pictures". |
 | Reveal | At rest: clock and date in the center, battery and power buttons at the top. A click, a tap or any key except Escape wakes the tiles, with the last user preselected. Moving the pointer does not. Enter or a click on a tile starts the conversation. Escape, or 30 seconds without input, returns to rest. The key that woke the screen is never used as password input. |
 | Login conversation | Visible and secret prompts, info and error messages, the expired-password chain, wrong-password feedback, a growing delay after each failure, and a message when greetd cannot be reached. Errors take the theme's danger color, and other messages its accent text color. |
@@ -307,6 +307,43 @@ Binding. A change that breaks one of these is a security defect.
     through the same decoder, because the config can name a file that a user
     can write.
 
+## A hidden user list
+
+Binding. Whoever sets `show-user-list = false` does not want the login screen to
+tell who has an account. So up to the password check, a typed name that has one
+looks the same as a name that has none.
+
+-   **No accounts are looked up.** `users::discover` ends before it asks
+    AccountsService or reads `/etc/passwd`. So no profile picture is opened or
+    decoded, and the marker `loading-pictures` is not written for one.
+-   **The name shows as it was typed**, without the spaces around it, and with no
+    full name, picture or initials. `Reveal::chosen_user` answers "nobody", also
+    if there were a list.
+-   **The wallpaper** is the machine's own for everybody (`Reveal::selected`).
+-   **The last user** is still written to the state file, but nothing of it shows:
+    the username field opens empty. The last session stays preselected. It does
+    not depend on the name.
+-   **"Not listed?" while the list is shown** gives nothing away either. Only a
+    listed user's name brings up a full name and a picture, and those are on the
+    tile already. A user in `hide-users` is not in the list, so that name looks
+    like one without an account.
+-   **What greetd and PAM still tell.** Modgud shows their questions and messages
+    as they come, because a login can need them. Seen in a VM with greetd 0.10.3,
+    PAM 1.7.4 and Arch's PAM files:
+    -   *Before the first wrong passwords, nothing.* Both kinds of name got the
+        same question, "Password: ", after 0.1 to 0.3 seconds.
+    -   *After three wrong passwords,* `pam_faillock` locks an account and says so
+        before the next question: "The account is locked due to 3 failed logins."
+        A name without an account never gets that line. The option `silent` in
+        `/etc/security/faillock.conf` turns it off, and then both look the same.
+        Users then do not learn why their right password is refused.
+    -   *After a wrong password,* greetd's error has another code for a name
+        without an account. Modgud shows "Incorrect password." for both. The
+        answer took 1.4 to 2.6 seconds for either, because PAM adds a random
+        delay. Many tries could still show a difference in the time.
+    -   *Other PAM modules* can differ in more ways, for example one that asks for
+        a fingerprint only if the user has stored one. That was not tried.
+
 ## The machine's wallpaper
 
 Binding. This is the file that `wallpaper` in the config names, or
@@ -412,7 +449,8 @@ anybody has logged in.
     log gets one line for the refused one. A missing or closed `~/.face` is the
     usual case and says nothing.
 -   **Time.** The users are listed before any picture is read, and the pictures
-    load on a thread of their own. No tile and no login waits for them. A file
+    load on a thread of their own. No tile and no login waits for them. With
+    `show-user-list = false`, there is no list and no picture is read. A file
     that never ends a read, on a file system of its owner, stops only the
     pictures that come after it.
 
@@ -711,9 +749,9 @@ file shows at the next selection or the next start.
     user's pictures that end the greeter at every start of a small machine, is
     fixed; "Memory for the pictures" says what remains of it. L-2, a link at
     `~/.face` to a picture of another user, is fixed; see "Profile pictures".
-    Still open: a typed name shows whether an account exists when the list is
-    hidden (L-3), a file system that never answers can delay the handoff (L-4),
-    and three notes (I-1 to I-3).
+    L-3, a typed name that showed whether an account exists, is fixed; "A hidden
+    user list" says what greetd and PAM still tell. Still open: a file system that
+    never answers can delay the handoff (L-4), and three notes (I-1 to I-3).
 
 ## Recorded deviations
 
