@@ -491,6 +491,114 @@ fn with_no_tiles_every_key_press_leaves_the_focus_on_something_drawn() {
     }
 }
 
+/// The full name of the account `bob`.
+const FULL_NAME: &str = "Robert Tables";
+
+/// A login that ends in a refused password, for a typed `name`, drawn at every
+/// step up to that. With `accounts`, `bob` is one, with a full name and a
+/// picture. Without, there is no account at all.
+fn typed_login(
+    renderer: &mut iced::Renderer,
+    config: &GreeterConfig,
+    accounts: bool,
+    name: &str,
+) -> Vec<(&'static str, Vec<u8>, Vec<String>)> {
+    let now = Instant::now();
+    let (mut greeter, _) = Greeter::boot();
+    greeter.theme = Theme::index(Mode::Light);
+    greeter.reveal = Reveal::new(config, &state_file::State::default(), now, 0);
+    let mut users = roster();
+    users.users[1].display_name = FULL_NAME.to_string();
+    if !accounts {
+        users.users.clear();
+    }
+    greeter.reveal.set_users(users);
+
+    let mut screens = Vec::new();
+    let mut look = |step, greeter: &Greeter| {
+        let pixels = draw(renderer, greeter, false);
+        screens.push((step, pixels, texts(renderer, greeter)));
+    };
+    look("rest", &greeter);
+    greeter.reveal.update(Message::Woke, now);
+    if config.show_user_list {
+        let not_listed = Message::TileChosen(Choice::NotListed);
+        greeter.reveal.update(not_listed, now);
+    }
+    let typed = Message::UsernameChanged(name.to_string());
+    greeter.reveal.update(typed, now);
+    look("typed", &greeter);
+    let created = greeter.reveal.update(Message::Submitted, now);
+    look("waiting for greetd", &greeter);
+    answer(&mut greeter.reveal, &created, question(), now);
+    look("password prompt", &greeter);
+    let password = Password::new("typed".to_string());
+    greeter.reveal.update(Message::Changed(password), now);
+    let sent = greeter.reveal.update(Message::Submitted, now);
+    look("password sent", &greeter);
+    let refused = Step::Failed("No.".to_string());
+    answer(&mut greeter.reveal, &sent, refused, now);
+    look("password refused", &greeter);
+    screens
+}
+
+/// Every piece of text that `greeter` shows.
+fn texts(renderer: &mut iced::Renderer, greeter: &Greeter) -> Vec<String> {
+    let mut view = greeter.view();
+    let mut tree = Tree::new(&view);
+    let room = Size::new(SCREEN.width as f32, SCREEN.height as f32);
+    let limits = layout::Limits::new(Size::ZERO, room);
+    let node = view.as_widget_mut().layout(&mut tree, renderer, &limits);
+    let mut found = Texts::default();
+    let layout = Layout::new(&node);
+    view.as_widget_mut()
+        .operate(&mut tree, layout, renderer, &mut found);
+    found.0.into_iter().map(|(text, _)| text).collect()
+}
+
+/// Whoever turns the list off does not want the login screen to tell who has
+/// an account. So a machine with that account must draw every step exactly as
+/// a machine without it.
+#[test]
+fn with_the_list_hidden_a_typed_name_looks_the_same_with_and_without_an_account() {
+    let mut renderer = renderer("tiny-skia");
+    let hidden = GreeterConfig {
+        show_user_list: false,
+        ..GreeterConfig::default()
+    };
+    // The clock may move on between two drawings, but only once.
+    let different = |renderer: &mut iced::Renderer| -> Vec<&'static str> {
+        let with = typed_login(renderer, &hidden, true, "bob");
+        let without = typed_login(renderer, &hidden, false, "bob");
+        for (step, _, texts) in &with[2..] {
+            assert!(texts.iter().any(|text| text == "bob"), "{step}: {texts:?}");
+        }
+        with.iter()
+            .zip(&without)
+            .filter(|(with, without)| with != without)
+            .map(|(with, _)| with.0)
+            .collect()
+    };
+    let steps = different(&mut renderer);
+    if !steps.is_empty() {
+        assert_eq!(different(&mut renderer), [""; 0], "and before: {steps:?}");
+    }
+}
+
+/// The counterpart: with the list shown, the account's tile is there for
+/// everybody to see, and a typed name still brings up what is on it.
+#[test]
+fn with_the_list_shown_a_typed_name_brings_up_the_listed_account() {
+    let mut renderer = renderer("tiny-skia");
+    let config = GreeterConfig::default();
+    for (name, header) in [("bob", FULL_NAME), ("nobody", "nobody")] {
+        let screens = typed_login(&mut renderer, &config, true, name);
+        for (step, _, texts) in &screens[2..] {
+            assert!(texts.iter().any(|text| text == header), "{step}: {texts:?}");
+        }
+    }
+}
+
 /// libmidgard sets no upper limit on a theme's line height. Nothing on these
 /// screens uses it, so even a huge one must change nothing. If this fails,
 /// something started to use it, and it needs a limit in `system_theme.rs`.

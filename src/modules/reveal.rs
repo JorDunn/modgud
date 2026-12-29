@@ -1680,7 +1680,15 @@ impl Reveal {
 
     /// The account the current conversation belongs to, when it is one of
     /// the listed ones.
+    ///
+    /// With `show-user-list = false` it is always `None`, also for a typed name
+    /// that has an account. Everything that is drawn about a user comes from
+    /// here, so nothing on the screen tells whether the name exists. `main.rs`
+    /// does not even look the accounts up then; this holds without that.
     fn chosen_user(&self) -> Option<&User> {
+        if !self.show_user_list {
+            return None;
+        }
         let username = self.username.as_deref()?;
         self.users
             .users
@@ -2024,7 +2032,8 @@ impl Reveal {
     }
 
     /// The account the conversation belongs to: its avatar and display
-    /// name when it is a listed one, otherwise just the typed username.
+    /// name when it is a listed one, otherwise just the typed username. With
+    /// the list hidden, it is always just the typed username.
     fn account(&self, t: &Theme) -> Element<'_, Message> {
         let name = self
             .chosen_user()

@@ -196,10 +196,17 @@ pub enum Discovered {
 ///
 /// Called once from `main.rs`'s `boot()` as a `Task::run`. The list does not
 /// wait for any picture, so a slow file cannot keep the tiles away.
+///
+/// With `show-user-list = false` it ends at once and reports nothing. Nothing
+/// on the screen may show who has an account then, so nobody needs the list,
+/// and no user's picture is opened for nothing.
 pub fn discover(config: GreeterConfig, loads: PictureLoads) -> impl Stream<Item = Discovered> {
     // A stream that is written like a function: each `send` hands one item to
     // iced, which turns it into a message.
     iced::stream::channel(1, async move |steps| {
+        if !config.show_user_list {
+            return;
+        }
         let rows = match discover_via_accounts_service().await {
             Ok(rows) => rows,
             Err(err) => {
@@ -1264,6 +1271,24 @@ mod tests {
             }
             _ => panic!("the list and then one picture, not {} steps", steps.len()),
         }
+    }
+
+    /// No list, so no picture is opened either: they come after it.
+    #[tokio::test]
+    async fn with_the_list_hidden_no_account_and_no_picture_is_reported() {
+        use iced::futures::StreamExt;
+        let config = GreeterConfig {
+            show_user_list: false,
+            ..GreeterConfig::default()
+        };
+        // Panics as soon as a picture is about to be decoded.
+        let state = State::new();
+        let loads = PictureLoads::that_panics(&state.0);
+
+        let steps: Vec<Discovered> = discover(config, loads).collect().await;
+
+        assert_eq!(steps.len(), 0);
+        assert!(!state.has_marker());
     }
 
     /// Each 10 x 10 picture takes 400 bytes.

@@ -359,8 +359,14 @@ cannot use, for the reasons above among others, and writes a warning to its
 log.
 
 The config key `show-user-list` turns the row of user tiles on or off. Its
-default is `true`. A "Not listed?" entry is always present. You can
+default is `true`. A "Not listed?" entry always follows the tiles. You can
 always give a username by hand.
+
+With `show-user-list = false`, the username field opens at once and is empty.
+Modgud then shows a typed name as it is, with no full name and no picture, so
+the screen does not tell whether the account exists. PAM still can: on Arch, an
+account that is locked after three wrong passwords says so. The option `silent`
+in `/etc/security/faillock.conf` turns that message off.
 
 The config key `hide-users` names usernames to leave off the tile list.
 Give a list of names. Its default names none. This config key adds to
