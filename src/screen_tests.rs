@@ -494,13 +494,24 @@ fn with_no_tiles_every_key_press_leaves_the_focus_on_something_drawn() {
 /// The full name of the account `bob`.
 const FULL_NAME: &str = "Robert Tables";
 
+/// What the reveal machine has heard of the users of the machine.
+#[derive(Clone, Copy, PartialEq)]
+enum Accounts {
+    /// `bob` is one, with a full name and a picture.
+    Bob,
+    /// The list has arrived, and it is empty.
+    Empty,
+    /// The list never arrives. This is what ships with a hidden list: the
+    /// accounts are not looked up (`users::discover`).
+    NeverListed,
+}
+
 /// A login that ends in a refused password, for a typed `name`, drawn at every
-/// step up to that. With `accounts`, `bob` is one, with a full name and a
-/// picture. Without, there is no account at all.
+/// step up to that.
 fn typed_login(
     renderer: &mut iced::Renderer,
     config: &GreeterConfig,
-    accounts: bool,
+    accounts: Accounts,
     name: &str,
 ) -> Vec<(&'static str, Vec<u8>, Vec<String>)> {
     let now = Instant::now();
@@ -509,10 +520,12 @@ fn typed_login(
     greeter.reveal = Reveal::new(config, &state_file::State::default(), now, 0);
     let mut users = roster();
     users.users[1].display_name = FULL_NAME.to_string();
-    if !accounts {
+    if accounts == Accounts::Empty {
         users.users.clear();
     }
-    greeter.reveal.set_users(users);
+    if accounts != Accounts::NeverListed {
+        greeter.reveal.set_users(users);
+    }
 
     let mut screens = Vec::new();
     let mut look = |step, greeter: &Greeter| {
@@ -558,7 +571,7 @@ fn texts(renderer: &mut iced::Renderer, greeter: &Greeter) -> Vec<String> {
 
 /// Whoever turns the list off does not want the login screen to tell who has
 /// an account. So a machine with that account must draw every step exactly as
-/// a machine without it.
+/// a machine without it, and as the greeter that ships, which gets no list.
 #[test]
 fn with_the_list_hidden_a_typed_name_looks_the_same_with_and_without_an_account() {
     let mut renderer = renderer("tiny-skia");
@@ -567,21 +580,37 @@ fn with_the_list_hidden_a_typed_name_looks_the_same_with_and_without_an_account(
         ..GreeterConfig::default()
     };
     // The clock may move on between two drawings, but only once.
-    let different = |renderer: &mut iced::Renderer| -> Vec<&'static str> {
-        let with = typed_login(renderer, &hidden, true, "bob");
-        let without = typed_login(renderer, &hidden, false, "bob");
-        for (step, _, texts) in &with[2..] {
+    let different = |renderer: &mut iced::Renderer, other| -> Vec<&'static str> {
+        let with = typed_login(renderer, &hidden, Accounts::Bob, "bob");
+        let without = typed_login(renderer, &hidden, other, "bob");
+        for (step, _, texts) in with[2..].iter().chain(&without[2..]) {
             assert!(texts.iter().any(|text| text == "bob"), "{step}: {texts:?}");
+        }
+        // At rest, a list that arrives moves the keyboard to a power button,
+        // which then shows its label. So the screen at rest of a greeter
+        // that never gets a list is its own, and says nothing about anybody.
+        let skipped = usize::from(other == Accounts::NeverListed);
+        if skipped == 1 {
+            let (step, _, texts) = &without[0];
+            let names = ["bob", FULL_NAME];
+            assert!(
+                !texts.iter().any(|text| names.contains(&text.as_str())),
+                "{step}: {texts:?}"
+            );
         }
         with.iter()
             .zip(&without)
+            .skip(skipped)
             .filter(|(with, without)| with != without)
             .map(|(with, _)| with.0)
             .collect()
     };
-    let steps = different(&mut renderer);
-    if !steps.is_empty() {
-        assert_eq!(different(&mut renderer), [""; 0], "and before: {steps:?}");
+    for other in [Accounts::Empty, Accounts::NeverListed] {
+        let steps = different(&mut renderer, other);
+        if !steps.is_empty() {
+            let again = different(&mut renderer, other);
+            assert_eq!(again, [""; 0], "and before: {steps:?}");
+        }
     }
 }
 
@@ -592,7 +621,7 @@ fn with_the_list_shown_a_typed_name_brings_up_the_listed_account() {
     let mut renderer = renderer("tiny-skia");
     let config = GreeterConfig::default();
     for (name, header) in [("bob", FULL_NAME), ("nobody", "nobody")] {
-        let screens = typed_login(&mut renderer, &config, true, name);
+        let screens = typed_login(&mut renderer, &config, Accounts::Bob, name);
         for (step, _, texts) in &screens[2..] {
             assert!(texts.iter().any(|text| text == header), "{step}: {texts:?}");
         }

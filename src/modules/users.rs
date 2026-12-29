@@ -522,13 +522,19 @@ fn load_picture(
     loads: &PictureLoads,
     log: &mut impl FnMut(String),
 ) -> Option<RgbaImage> {
-    let configured = row.icon_file.clone();
-    // accounts-daemon may name `~/.face` as the `IconFile`. Once is enough.
-    let face = row
-        .home
-        .as_ref()
-        .map(|home| home.join(".face"))
-        .filter(|face| Some(face) != configured.as_ref());
+    let face = row.home.as_ref().map(|home| home.join(".face"));
+    // accounts-daemon names `~/.face` as the `IconFile` of an account that has
+    // set none, so such a name says nothing about what the user wants. Drop it,
+    // and `~/.face` is tried once, as the file that nobody named.
+    //
+    // Both paths come from the account, and are compared part by part without a
+    // look at the file system: a slash too many makes no difference. A link is
+    // not resolved, so an `IconFile` that reaches the same file by another path
+    // counts as named.
+    let configured = row
+        .icon_file
+        .clone()
+        .filter(|icon| Some(icon) != face.as_ref());
 
     let candidates = [
         configured.map(|path| (path, true)),
@@ -545,7 +551,8 @@ fn load_picture(
         let bytes = match read_picture(&path, row.uid) {
             Ok(bytes) => bytes,
             // Most accounts have no `~/.face`, or one that is closed to the
-            // greeter. That says nothing. A missing `IconFile` does.
+            // greeter. That says nothing. A missing `IconFile` that is another
+            // file does.
             Err(NotRead::Unavailable(_)) if !configured => continue,
             Err(NotRead::Unavailable(reason) | NotRead::Refused(reason)) => {
                 log(refused(&reason));
@@ -1098,6 +1105,36 @@ mod tests {
         let (pictures, lines) = load(&[home.row("ada", None)], ALL_PICTURES_MAX_BYTES);
         assert!(pictures.is_empty());
         assert_eq!(lines, Vec::<String>::new());
+    }
+
+    /// accounts-daemon names `~/.face` as the `IconFile` of an account that has
+    /// set none. A home folder that the account names with a slash at its end,
+    /// or through a link, is compared the same way.
+    #[test]
+    fn a_missing_or_closed_face_that_is_the_icon_file_says_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new("face-is-icon-missing");
+        let linked = Home::new("face-is-icon-link");
+        let link = linked.0.join("home");
+        std::os::unix::fs::symlink(&home.0, &link).unwrap();
+        let slash = PathBuf::from(format!("{}/", home.0.display()));
+        let rows: Vec<Row> = [home.0.clone(), slash, link]
+            .into_iter()
+            .map(|folder| {
+                let mut row = home.row("ada", Some(folder.join(".face")));
+                row.home = Some(folder);
+                row
+            })
+            .collect();
+
+        let (_, lines) = load(&rows, ALL_PICTURES_MAX_BYTES);
+        assert_eq!(lines, Vec::<String>::new(), "missing");
+
+        std::fs::write(home.face(), tiny_png_bytes(2, 2)).unwrap();
+        std::fs::set_permissions(home.face(), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let (pictures, lines) = load(&rows, ALL_PICTURES_MAX_BYTES);
+        assert!(pictures.is_empty());
+        assert_eq!(lines, Vec::<String>::new(), "closed");
     }
 
     #[test]
