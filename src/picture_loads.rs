@@ -176,6 +176,12 @@ impl PictureLoads {
 
     /// The login has worked, so this start ends well, also when pictures are
     /// still being loaded. Deletes the marker.
+    ///
+    /// Runs on the UI thread, so a state folder that never answers would stop the
+    /// login here. It would have stopped the greeter long before: the folder is
+    /// read before the first frame. `docs/ARCHITECTURE.md`, "A file system that
+    /// never answers", says why that is accepted. A picture's file cannot do it:
+    /// nobody holds the lock while a picture is read.
     pub fn handed_over(&self) {
         // Under the lock, and noted there, so that a thread that is about to
         // begin a load cannot bring the marker back.

@@ -88,6 +88,7 @@ use std::time::SystemTime;
 use iced::widget::image::Handle;
 use image::DynamicImage;
 
+use crate::file_threads;
 use crate::picture_loads::PictureLoads;
 use crate::user_wallpaper::{self, Bounds, NotUsed};
 
@@ -350,21 +351,19 @@ pub fn load_task(
 /// blocking. `None` when there is no answer: the thread could not start, or
 /// `work` panicked.
 ///
-/// Not tokio's `spawn_blocking`: when the greeter exits, the runtime waits for
-/// every such job to finish, so a large image would hold up the start of the
-/// user's session. A plain thread simply ends with the process.
+/// The greeter does not wait for the thread when it exits, and usually the
+/// thread ends with the process. A read from a file system that never answers
+/// does not: `file_threads.rs` says what happens then.
 pub async fn on_a_thread<T: Send + 'static>(
     name: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let (answer, answered) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .spawn(move || {
-            // An error means that nobody waits any more.
-            let _ = answer.send(work());
-        })
-        .ok()?;
+    file_threads::start(name, move || {
+        // An error means that nobody waits any more.
+        let _ = answer.send(work());
+    })
+    .ok()?;
     answered.await.ok()
 }
 

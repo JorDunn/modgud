@@ -150,6 +150,7 @@ use user_wallpaper::Progress;
 mod backdrop;
 mod backend;
 mod config;
+mod file_threads;
 mod greetd;
 #[cfg(test)]
 mod hostile_images;
@@ -226,7 +227,12 @@ fn main() -> ExitCode {
         })
         .run();
 
-    exit_code(result, HANDED_OFF.load(Ordering::SeqCst))
+    let code = exit_code(result, HANDED_OFF.load(Ordering::SeqCst));
+    // Not part of the exit code, and the same for every code: the shell that
+    // started Modgud tells niri to quit whatever the code is. This does it when
+    // a thread may keep the process, and with it the shell.
+    file_threads::tell_niri_if_needed();
+    code
 }
 
 /// Turns iced's own `Result` plus [`HANDED_OFF`] into this process's exit

@@ -45,6 +45,7 @@ use midgard::avatar::{initials_from, Avatar};
 use rustix::io::Errno;
 
 use crate::config::GreeterConfig;
+use crate::file_threads;
 use crate::picture_loads::PictureLoads;
 use crate::user_wallpaper::{self, Bounds, NotUsed};
 
@@ -237,24 +238,23 @@ async fn report(
 
     // Reading and decoding block, so they get a plain thread. It hands
     // each picture back through a channel, and the channel closes when the
-    // thread ends and drops its sender. Like the wallpaper's thread, it
-    // does not hold up the exit of the greeter.
+    // thread ends and drops its sender. The greeter does not wait for it when
+    // it exits. A picture on a file system that never answers can still keep
+    // the process; `file_threads.rs` makes sure that the session starts anyway.
     let (found, mut pictures) = tokio::sync::mpsc::unbounded_channel();
-    let started = std::thread::Builder::new()
-        .name(PICTURE_THREAD.to_string())
-        .spawn(move || {
-            load_pictures(
-                &rows,
-                ALL_PICTURES_MAX_BYTES,
-                &loads,
-                |name, picture| {
-                    let (width, height) = picture.dimensions();
-                    let handle = Handle::from_rgba(width, height, picture.into_raw());
-                    let _ = found.send(Discovered::Picture(name.to_string(), handle));
-                },
-                |line| eprintln!("modgud: {line}"),
-            );
-        });
+    let started = file_threads::start(PICTURE_THREAD, move || {
+        load_pictures(
+            &rows,
+            ALL_PICTURES_MAX_BYTES,
+            &loads,
+            |name, picture| {
+                let (width, height) = picture.dimensions();
+                let handle = Handle::from_rgba(width, height, picture.into_raw());
+                let _ = found.send(Discovered::Picture(name.to_string(), handle));
+            },
+            |line| eprintln!("modgud: {line}"),
+        );
+    });
     if let Err(err) = started {
         eprintln!("modgud: the profile pictures are not loaded ({err})");
     }
