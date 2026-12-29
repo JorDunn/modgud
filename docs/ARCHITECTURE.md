@@ -272,6 +272,11 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
     a temporary file and a rename. A write failure does not block the login.
 -   **Power actions** ignore the login state and work everywhere except
     `Exiting`. Hovering a power button never moves the keyboard focus.
+-   **One press counts once.** Enter reaches the machine only through the
+    window's key listener (`event_to_message`): no text field has an
+    `on_submit`, so a field with the keyboard focus cannot deliver a second
+    copy. Repeats of a held Enter are dropped. After a power action runs, it
+    takes two more presses to run one again.
 
 ## Security invariants
 
