@@ -19,7 +19,7 @@ Binding. Each row is the current behavior.
 | Area | Decision |
 |---|---|
 | Backend | greetd IPC only, through `greetd_ipc` with its `tokio-codec` feature. No PAM library. |
-| Host | greetd runs `niri -c /etc/greetd/niri-greeter.kdl` as the `greeter` user. That config runs `modgud`, then `niri msg action quit --skip-confirmation` once `modgud` ends, whatever its exit code. It sends what both write to the journal as `modgud` (see "Environment"). |
+| Host | greetd runs `niri -c /etc/greetd/niri-greeter.kdl` as the `greeter` user. That config runs `modgud`, then `niri msg action quit --skip-confirmation` once `modgud` ends, whatever its exit code. While a picture is still being read then, `modgud` tells niri itself (see "A file system that never answers"). The config sends what both write to the journal as `modgud` (see "Environment"). |
 | Window | One plain iced 0.14 window. Both the window settings and a niri rule on the app ID `io.nodetwo.Midgard.Greeter` make it fullscreen. No session lock, no layer shell. Close requests are ignored. |
 | Displays | The window opens on one output, which niri picks. The others show the background color in the greeter's niri config, a dark `#0C0A00` whatever the theme is (see "Recorded deviations"). Scaling is iced's job; the laptop lid is niri's. |
 | Sessions | One session by default, from `session-command` (`niri-session`). With `show-sessions = true`, the list comes from `/usr/share/wayland-sessions/*.desktop`, and falls back to `session-command` when that yields nothing. Session pills show only while picking a user, and only when there is more than one session. |
@@ -60,6 +60,8 @@ src/
 │                       # machine's image too
 ├── picture_loads.rs    # whether a picture may be loaded now: the machine's memory, and
 │                       # the marker of a start that ended during a load
+├── file_threads.rs     # starts the threads that read pictures, and tells niri to quit when
+│                       # one of them may keep the process
 ├── image_sieve.rs      # rebuilds a user's image with the picture only, and adds up the memory
 ├── vp8l.rs             # the same sum for lossless WebP, from its bit stream
 ├── backdrop.rs         # which image shows, one load at a time, and the fade
@@ -169,7 +171,8 @@ sessions, the saved state and the power confirmation.
     `Greeter::run` turns that into work.
 -   Images are read and decoded on plain threads, not in tokio's blocking pool.
     A runtime waits for that pool when it ends, so a large image would hold up
-    the handoff to the session.
+    the handoff to the session. Each of these threads starts in
+    `file_threads.rs`, which counts them: see "A file system that never answers".
 -   The user list, the wallpaper, the greetd connection and the keyboard layouts
     load as separate tasks, so a slow one never blocks the first frame.
 -   The user list comes with initials. Each profile picture follows as a
@@ -393,7 +396,8 @@ config can name any file, so it is checked as a user's file is.
 -   **Refused.** The plain background shows, and the log gets one line with the
     reason. Only a missing file at the default path says nothing.
 -   **Time.** The load has a thread of its own, and no login waits for it. A file
-    on a file system that never answers costs only this image.
+    on a file system that never answers costs only this image: see "A file system
+    that never answers".
 
 ## Profile pictures
 
@@ -452,7 +456,7 @@ anybody has logged in.
     load on a thread of their own. No tile and no login waits for them. With
     `show-user-list = false`, there is no list and no picture is read. A file
     that never ends a read, on a file system of its owner, stops only the
-    pictures that come after it.
+    pictures that come after it: see "A file system that never answers".
 
 ## Memory for the pictures
 
@@ -530,6 +534,61 @@ can log in there.
     alone ended the greeter, that would happen at every start; only the comparison
     stands against it. Another program that takes a great deal of memory in the
     seconds of a load can still end the greeter, once for each login.
+
+## A file system that never answers
+
+Binding. A picture can be on a file system that a program provides (FUSE). If that
+program takes a read and never answers, nothing can stop the thread that waits,
+not even SIGKILL. The process then stays after `main` has returned. The shell in
+the greeter's niri config waits for the process, so it would not tell niri to quit,
+and greetd would end niri itself after 5 seconds, at every login.
+
+-   **What Modgud does.** `file_threads.rs` starts and counts every thread that
+    reads a picture. If one still runs when `main` is about to return, Modgud sends
+    niri the request to quit itself, over niri's IPC socket and with a limit of
+    1 second for each step. greetd waits only for niri, so the session starts.
+    -   *Always as the shell would.* The shell tells niri to quit whatever the exit
+        code is, and so does this. It comes after the exit code is settled and has
+        no part in it. Exit 0 still means only that a session started.
+    -   *Only when it is needed.* Without such a thread, the shell does it as
+        before. A picture that is only slow counts as well, because nobody can tell
+        the two apart. niri is then told twice, which does no harm.
+    -   *Only in the greeter.* `$GREETD_SOCK` must name greetd's own socket.
+        Otherwise a try with `fake-greetd` on a desktop could end that desktop.
+    -   *An older niri config* in `/etc/greetd` needs no change.
+-   **Measured** in a VM with greetd 0.10.3 and niri 26.04, from the moment just
+    before `start_session` until the greeter's niri was gone. `~/.face` led to a
+    small FUSE program that never answers a read.
+
+    | Picture | Before | Now |
+    |---|---|---|
+    | on the FUSE file system | 5.05 and 5.06 s | 0.49 and 0.54 s |
+    | the same, with the niri config of an older version | not measured | 0.30 s |
+    | an ordinary file | 0.95 s | 0.51 s |
+
+    The ordinary file takes the same path before and now, so those two show how
+    much one run differs from the next.
+-   **What it does not cover.**
+    -   *The process stays* until the file system answers or is gone, with its
+        memory: 150 to 180 MiB in the VM. The next greeter reads the same picture
+        again, so each login can leave one more. They went away as soon as the FUSE
+        program ended.
+    -   *A greeter that is killed or panics* while a read is stuck does not reach
+        the end of `main`, so niri is not told. No session is waiting then, but the
+        screen stays without a login until greetd is restarted.
+    -   *The state folder.* The greeter reads and writes it on the thread that
+        draws: before the first frame, before `start_session`, and in `handed_over`
+        in `picture_loads.rs` before it exits. If it never answers, the login screen
+        does not come up, or the login stops there. Moving only the last step to a
+        thread would not change that. The administrator chooses this folder, no user
+        can reach it, and it belongs on the machine's own disk.
+    -   *Other file systems* that hang, such as a network home, were not tried. The
+        same code runs for them, whatever the reason is that a thread does not end.
+-   **Not chosen.** Refusing FUSE would take the picture from everybody whose home
+    is on one, would miss other file systems, and the check can block as well. A
+    shell that does not wait for the process would need a new niri config on every
+    machine. A separate process for the pictures was ruled out in
+    [#45](https://github.com/MidgardDesktop/modgud/issues/45).
 
 ## Login wallpapers
 
@@ -750,8 +809,9 @@ file shows at the next selection or the next start.
     fixed; "Memory for the pictures" says what remains of it. L-2, a link at
     `~/.face` to a picture of another user, is fixed; see "Profile pictures".
     L-3, a typed name that showed whether an account exists, is fixed; "A hidden
-    user list" says what greetd and PAM still tell. Still open: a file system that
-    never answers can delay the handoff (L-4), two notes (I-1 and I-2), and the
+    user list" says what greetd and PAM still tell. L-4, a file system that never
+    answers and so delayed every login, is fixed; "A file system that never
+    answers" says what remains of it. Still open: two notes (I-1 and I-2), and the
     crate advisories that no compatible release clears (I-3).
 
 ## Recorded deviations
