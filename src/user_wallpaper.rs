@@ -49,6 +49,7 @@ use rustix::io::Errno;
 
 use crate::image_sieve::{sift, too_much_memory, Sifted};
 use crate::modules::users::PICTURE_THREAD;
+use crate::picture_loads::PictureLoads;
 use crate::wallpaper::{on_a_thread, MACHINE_THREAD, MAX_DIMENSION};
 
 /// The file's fixed name in the user's folder. It has no extension, because
@@ -79,8 +80,9 @@ pub const MAX_MEMORY: u64 = 560 * 1024 * 1024;
 /// decoded pixels.
 pub const SCALING_BYTES: u64 = 4 * (MAX_DIMENSION as u64).pow(2);
 
-/// How long one load may take. A thread cannot be stopped, so nothing ends
-/// then: the load is only reported as overdue.
+/// How long one load may take, without the time it waits for other pictures. A
+/// thread cannot be stopped, so nothing ends then: the load is only reported as
+/// overdue.
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// The name of the thread that loads.
@@ -94,10 +96,12 @@ const MAX_REASON_CHARS: usize = 200;
 pub type Loaded = Result<Handle, String>;
 
 /// Loads the wallpaper of the user `uid` from its folder below `dir`.
-pub fn load(dir: &Path, uid: u32) -> Loaded {
+pub fn load(dir: &Path, uid: u32, loads: &PictureLoads) -> Loaded {
+    // Held until the end, and dropped there: `_` alone would drop it at once.
+    let _loading = loads.users_files()?;
     let file = open(dir, uid)?;
     let bytes = read(file, MAX_FILE_BYTES)?;
-    decode(bytes)
+    decode_checked(bytes, &WALLPAPER, loads, to_handle)
 }
 
 /// What a load on its own thread reports.
@@ -110,25 +114,36 @@ pub enum Progress {
 }
 
 /// [`load`] on a thread of its own.
-pub fn load_steps(dir: PathBuf, uid: u32) -> impl Stream<Item = Progress> {
-    steps(TIME_LIMIT, move || load(&dir, uid))
+pub fn load_steps(dir: PathBuf, uid: u32, loads: PictureLoads) -> impl Stream<Item = Progress> {
+    let loads = loads.for_one_load();
+    let waiting = loads.clone();
+    steps(
+        TIME_LIMIT,
+        move || waiting.has_waited(),
+        move || load(&dir, uid, &loads),
+    )
 }
 
 /// Runs `work` on a thread of its own, and reports when it is overdue and when
-/// it has ended.
+/// it has ended. If `has_waited` says so when the time is up, the load has not
+/// had all of that time for itself, and the time starts again.
 fn steps(
     limit: Duration,
+    has_waited: impl Fn() -> bool + Send + 'static,
     work: impl FnOnce() -> Loaded + Send + 'static,
 ) -> impl Stream<Item = Progress> {
     iced::stream::channel(1, async move |mut reports| {
         // Pinned, so that the time limit can borrow it and give it back.
         let mut work = std::pin::pin!(on_a_thread(THREAD, work));
-        let answer = match tokio::time::timeout(limit, &mut work).await {
-            Ok(answer) => answer,
-            Err(_) => {
-                // An error means that the greeter is closing.
-                let _ = reports.send(Progress::Overdue).await;
-                work.await
+        let answer = loop {
+            match tokio::time::timeout(limit, &mut work).await {
+                Ok(answer) => break answer,
+                Err(_) if has_waited() => {}
+                Err(_) => {
+                    // An error means that the greeter is closing.
+                    let _ = reports.send(Progress::Overdue).await;
+                    break work.await;
+                }
             }
         };
         // No answer: a decoder panicked.
@@ -267,19 +282,32 @@ const WALLPAPER: Bounds = Bounds {
     scaling: |_, _| SCALING_BYTES,
 };
 
-/// Takes the file by value, so that it is gone before the decoder starts.
-pub fn decode(file: Vec<u8>) -> Loaded {
-    let pixels = shrink(decode_checked(file, &WALLPAPER)?).into_rgba8();
+/// What the screen gets of a decoded wallpaper.
+fn to_handle(image: DynamicImage) -> Handle {
+    let pixels = shrink(image).into_rgba8();
     let (width, height) = pixels.dimensions();
-    Ok(Handle::from_rgba(width, height, pixels.into_raw()))
+    Handle::from_rgba(width, height, pixels.into_raw())
 }
 
-/// The one way from a file to a decoder: `image_sieve.rs` first, then the
-/// decoder on the file that it built. The users' wallpapers, the profile
-/// pictures in `modules/users.rs` and the machine's own wallpaper in
-/// `wallpaper.rs` all come through here.
-pub fn decode_checked(file: Vec<u8>, bounds: &Bounds) -> Result<DynamicImage, String> {
-    check(file, bounds)?.decode()
+/// The one way from a file to a decoder: `image_sieve.rs` first, then a look at
+/// the memory of the machine, then the decoder on the file that the sieve
+/// built. The users' wallpapers, the profile pictures in `modules/users.rs` and
+/// the machine's own wallpaper in `wallpaper.rs` all come through here.
+///
+/// May wait for other pictures; see `picture_loads.rs`. `finish` does the rest
+/// of the work that the sum counts, such as the scaling. It is called in here
+/// so that the memory stays set aside until that is done too.
+///
+/// Takes the file by value, so that it is gone before the decoder starts.
+pub fn decode_checked<T>(
+    file: Vec<u8>,
+    bounds: &Bounds,
+    loads: &PictureLoads,
+    finish: impl FnOnce(DynamicImage) -> T,
+) -> Result<T, String> {
+    let checked = check(file, bounds)?;
+    let _room = loads.room(checked.sifted.memory)?;
+    checked.decode().map(finish)
 }
 
 /// An image that is within its [`Bounds`] and not decoded yet.
@@ -375,11 +403,18 @@ pub mod tests {
 
     use super::*;
     use crate::hostile_images::{self, chunk, crc32, webp};
+    use crate::picture_loads::tests::State;
     use iced::futures::StreamExt;
     use image::{Rgb, RgbImage};
     use std::io::Cursor;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Instant;
+
+    /// The part of [`load`] behind the reading, with all the memory it wants.
+    pub fn decode(file: Vec<u8>) -> Loaded {
+        let loads = PictureLoads::roomy(Path::new("/nowhere"));
+        decode_checked(file, &WALLPAPER, &loads, to_handle)
+    }
 
     /// A made-up wallpaper folder. The files in it belong to whoever runs the
     /// tests, so that is the user they are loaded for.
@@ -409,7 +444,7 @@ pub mod tests {
         }
 
         fn load(&self) -> Loaded {
-            load(&self.dir, self.uid)
+            load(&self.dir, self.uid, &PictureLoads::roomy(&self.dir))
         }
 
         /// The load is refused, for a reason that has `part` in it.
@@ -546,8 +581,36 @@ pub mod tests {
         let other = shared.uid + 1;
         let mine = shared.dir.join(shared.uid.to_string());
         std::fs::rename(mine, shared.dir.join(other.to_string())).unwrap();
-        let reason = load(&shared.dir, other).unwrap_err();
+        let reason = load(&shared.dir, other, &PictureLoads::roomy(&shared.dir)).unwrap_err();
         assert!(reason.contains("belongs to user"), "{reason}");
+    }
+
+    // ---- The machine's memory ----------------------------------------------
+
+    #[test]
+    fn a_wallpaper_is_left_out_when_memory_is_short() {
+        let shared = Shared::new();
+        shared.write(encoded(6, 4, ImageFormat::Png));
+        let short = PictureLoads::on_a_machine_with(&shared.dir, Some(1024 * 1024));
+        let reason = load(&shared.dir, shared.uid, &short).unwrap_err();
+        assert!(reason.contains("too little memory"), "{reason}");
+        assert_eq!(reason.lines().count(), 1);
+    }
+
+    /// The marker is there before the file is opened, and gone afterwards.
+    #[test]
+    fn a_start_after_one_that_ended_while_loading_opens_no_wallpaper() {
+        let state = State::new();
+        let shared = Shared::new();
+        shared.write(encoded(6, 4, ImageFormat::Png));
+        assert!(load(&shared.dir, shared.uid, &state.start()).is_ok());
+        assert!(!state.has_marker());
+
+        state.killed_while_loading();
+        // The missing file would be the reason if it had been looked for.
+        std::fs::remove_file(shared.file()).unwrap();
+        let reason = load(&shared.dir, shared.uid, &state.start()).unwrap_err();
+        assert!(reason.contains("last start"), "{reason}");
     }
 
     // ---- Size ------------------------------------------------------------
@@ -760,7 +823,7 @@ pub mod tests {
             let _ = held.recv();
             Err("done".to_string())
         };
-        let mut steps = std::pin::pin!(steps(Duration::from_millis(20), hangs));
+        let mut steps = std::pin::pin!(steps(Duration::from_millis(20), || false, hangs));
         assert!(matches!(steps.next().await, Some(Progress::Overdue)));
         let early = tokio::time::timeout(Duration::from_millis(50), steps.next()).await;
         assert!(early.is_err(), "the thread still runs");
@@ -772,10 +835,30 @@ pub mod tests {
         assert!(steps.next().await.is_none());
     }
 
+    /// The time that other pictures take is not the fault of this one.
+    #[tokio::test]
+    async fn a_load_that_waits_for_its_turn_is_not_overdue() {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let work = move || {
+            let _ = held.recv();
+            Err("done".to_string())
+        };
+        // Waits at the first five looks. The fifth lets the work end.
+        let looks = AtomicU32::new(0);
+        let has_waited = move || {
+            if looks.fetch_add(1, Ordering::SeqCst) == 4 {
+                release.send(()).unwrap();
+            }
+            true
+        };
+        let reports = reports(steps(Duration::from_millis(5), has_waited, work)).await;
+        assert!(matches!(reports.as_slice(), [Progress::Ended(Err(_))]));
+    }
+
     #[tokio::test]
     async fn a_load_that_panics_gives_a_reason() {
         let panics = || -> Loaded { panic!("on purpose") };
-        let reports = reports(steps(TIME_LIMIT, panics)).await;
+        let reports = reports(steps(TIME_LIMIT, || false, panics)).await;
         let [Progress::Ended(Err(reason))] = reports.as_slice() else {
             panic!("one report was expected");
         };
@@ -817,7 +900,8 @@ pub mod tests {
     async fn the_steps_end_with_what_the_load_gives() {
         let shared = Shared::new();
         shared.write(encoded(3, 2, ImageFormat::Png));
-        let mut reports = reports(load_steps(shared.dir.clone(), shared.uid)).await;
+        let loads = PictureLoads::roomy(&shared.dir);
+        let mut reports = reports(load_steps(shared.dir.clone(), shared.uid, loads)).await;
         assert_eq!(reports.len(), 1);
         let Some(Progress::Ended(loaded)) = reports.pop() else {
             panic!("the load was quick");

@@ -144,6 +144,7 @@ use modules::clock::Clock;
 use modules::keyboard::Keyboard;
 use modules::reveal::{Effect, RequestId, Reveal};
 use modules::users::{Discovered, Roster};
+use picture_loads::PictureLoads;
 use user_wallpaper::Progress;
 
 mod backdrop;
@@ -154,6 +155,7 @@ mod greetd;
 mod hostile_images;
 mod image_sieve;
 mod modules;
+mod picture_loads;
 mod state_file;
 mod system_theme;
 mod user_wallpaper;
@@ -266,6 +268,9 @@ struct Greeter {
     /// is read in `Greeter::apply`'s `Effect::Start` arm — `state_dir` is
     /// where `record_start` writes.
     config: GreeterConfig,
+    /// Says for each picture whether it may be loaded now. The threads that
+    /// load have their own handles to it.
+    loads: PictureLoads,
     /// The §7 wallpaper ground: which picture shows, and the fade between
     /// two. The machine's own arrives with `Message::WallpaperLoaded`, a
     /// user's with `Message::UserWallpaperLoaded`; with neither, the plain
@@ -316,11 +321,14 @@ impl Greeter {
         // connect are — see `state_file.rs`'s module doc comment.
         let state = state_file::read(&config.state_dir);
 
+        let loads = PictureLoads::new(&config.state_dir);
+
         let wallpaper_task = Task::perform(
             wallpaper::load_task(
                 config.wallpaper.clone(),
                 config.state_dir.clone(),
                 config.wallpaper_named,
+                loads.clone(),
             ),
             Message::WallpaperLoaded,
         );
@@ -337,7 +345,7 @@ impl Greeter {
         // (`modules::users::discover`). The stream outlives `boot`'s own stack
         // frame, so it gets its own copy of the config.
         let users_task = Task::run(
-            modules::users::discover(config.clone()),
+            modules::users::discover(config.clone(), loads.clone()),
             |step| match step {
                 Discovered::Listed(roster) => Message::UsersLoaded(roster),
                 Discovered::Picture(name, picture) => Message::PictureLoaded(name, picture),
@@ -366,6 +374,7 @@ impl Greeter {
         let greeter = Greeter {
             theme: system_theme::load(),
             config,
+            loads,
             backdrop: Backdrop::new(Instant::now()),
             clock: Clock,
             battery: Battery::default(),
@@ -508,7 +517,11 @@ impl Greeter {
         match errand {
             Errand::None => Task::none(),
             Errand::Load(uid) => Task::run(
-                user_wallpaper::load_steps(self.config.user_wallpaper_dir.clone(), uid),
+                user_wallpaper::load_steps(
+                    self.config.user_wallpaper_dir.clone(),
+                    uid,
+                    self.loads.clone(),
+                ),
                 move |progress| match progress {
                     Progress::Overdue => Message::UserWallpaperOverdue(uid),
                     Progress::Ended(loaded) => Message::UserWallpaperLoaded(uid, loaded),
@@ -614,6 +627,9 @@ impl Greeter {
             //  and it must run immediately before `iced::exit()`.
             // ==================================================
             Effect::Exit => {
+                // Pictures may still be loading. This is a good end all the
+                // same, and the next start should not take it for a crash.
+                self.loads.handed_over();
                 HANDED_OFF.store(true, Ordering::SeqCst);
                 iced::exit()
             }
@@ -1035,6 +1051,19 @@ mod tests {
         // The cancel's round trip and the focus. iced shows how many pieces of
         // work a task has, not what they are.
         assert_eq!(task.units(), 2, "the focus task is missing");
+    }
+
+    /// Without this, the next start would take the login for a crash and show
+    /// no pictures.
+    #[test]
+    fn a_login_while_pictures_load_leaves_no_marker() {
+        let state = picture_loads::tests::State::new();
+        let (mut greeter, _) = Greeter::boot();
+        greeter.loads = state.start();
+        let _loading = greeter.loads.users_files().unwrap();
+        assert!(state.has_marker());
+        let _ = greeter.apply(Effect::Exit);
+        assert!(!state.has_marker());
     }
 
     // ---- H-1: the exit-code invariant, at the process level -------------

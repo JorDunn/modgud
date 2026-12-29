@@ -35,7 +35,7 @@ Binding. Each row is the current behavior.
 | Temperature | Not shown, as the [style guide](https://github.com/MidgardDesktop/libmidgard/blob/libmidgard-v2.6.0/design/MIDGARD-STYLE-GUIDE.md) asks. Outdoor temperature would need a network call from the login screen. |
 | Wallpaper | No image is shipped, and the theme's plain background is the intended default. Index makes it light in light mode; Classic keeps it dark in both modes. To add an image, install it at `/usr/share/midgard/wallpaper.png`, or name another file with `wallpaper` in the config; Modgud paints it. JPEG, PNG or WebP, with limits: see "The machine's wallpaper". Any failure falls back to that background, with a warning, except a missing file at the default path that the config does not name. Over it comes the wallpaper of the selected user, if that user shares one: see "Login wallpapers". The scrim is `LockRest` at rest and `LockAwake` otherwise. A second band lies over it at the top edge (`widget::top_scrim`), at rest and awake, so that the power icons show over any wallpaper. It is under the clock, the rest of the content and the icons, and takes no input. |
 | Config | The `[greeter]` table of `midgard/config.toml` in the system config folders (`$XDG_CONFIG_DIRS`, `/etc/xdg` by default), found and parsed by `midgard-config`. The first file that exists is used; files are not merged. A user's own folders are never read. Read once at start. A file that cannot be read or is not valid TOML gives one warning and the default settings; a bad value gives one warning and costs only that setting. Never a failure to start. The older `/etc/xdg/midgard/greeter.toml` is not read, and gives one warning while it is there. |
-| State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too. |
+| State | TOML at `/var/lib/midgard-greeter/state.toml`: `last-user`, `last-session` and `last-session-started-at`. systemd-tmpfiles creates the folder, mode `0750`, owner `greeter`; Modgud never does. The wallpaper cache lives there too, and the marker `loading-pictures` (see "Memory for the pictures"). |
 | Handoff | "Starting niri…" shows while greetd starts the session, then the process exits 0. If the last start was under 60 seconds ago, the screen says that the last session ended unexpectedly. |
 | Idle | swayidle, started by the greeter's niri config, turns the monitors off after 300 seconds. |
 | Accessibility | A complete keyboard path with a visible focus ring. No screen-reader support. |
@@ -58,6 +58,8 @@ src/
 ├── user_wallpaper.rs   # a user's own image: hostile input, opened and decoded with limits;
 │                       # its checked decoder serves the profile pictures and the
 │                       # machine's image too
+├── picture_loads.rs    # whether a picture may be loaded now: the machine's memory, and
+│                       # the marker of a start that ended during a load
 ├── image_sieve.rs      # rebuilds a user's image with the picture only, and adds up the memory
 ├── vp8l.rs             # the same sum for lossless WebP, from its bit stream
 ├── backdrop.rs         # which image shows, one load at a time, and the fade
@@ -382,11 +384,12 @@ anybody has logged in.
     square ones. They are loaded one after another, so the peak of the pictures
     is one load on top of that. When the next picture does not fit, that user keeps the
     initials, and a later, smaller one may still show.
--   **Next to a wallpaper.** The pictures load while the wallpaper of the
-    preselected user does. In the worst case one picture load, up to 128 MiB,
-    comes on top of the wallpaper's 560 MiB. The two do not take turns, so that
-    a slow wallpaper cannot hold the pictures back. The machine's wallpaper loads
-    at the same time, with up to 640 MiB more when it is not in the cache.
+-   **Next to a wallpaper.** With enough memory the pictures load while the
+    wallpaper of the preselected user and the machine's own do, so that a slow
+    wallpaper cannot hold the pictures back. In the worst case that is 128 MiB
+    for one picture, 560 MiB for the user's wallpaper and 640 MiB for the
+    machine's. When memory is short they take turns: see "Memory for the
+    pictures".
 -   **Refused.** The initials stay, the next of the two files is tried, and the
     log gets one line for the refused one. A missing or closed `~/.face` is the
     usual case and says nothing.
@@ -394,6 +397,83 @@ anybody has logged in.
     load on a thread of their own. No tile and no login waits for them. A file
     that never ends a read, on a file system of its owner, stops only the
     pictures that come after it.
+
+## Memory for the pictures
+
+Binding. The limits above are for one load each. `picture_loads.rs` looks at the
+whole machine, for all three kinds of picture. Without it, one user's files can
+end the greeter at every start of a machine with little memory, and then nobody
+can log in there.
+
+-   **Room.** Just before a decoder starts, the sum for the file is compared with
+    the memory that is available. The picture is left out if less than 512 MiB
+    would remain. The memory stays set aside until the picture is scaled.
+    -   *What is available.* `MemAvailable` in `/proc/meminfo`, or what is left of
+        the limit of a control group (version 2) that the greeter is in, if that
+        is less. `memory.max` and `memory.high` count, of the group itself and of
+        those around it. Swap does not count.
+    -   *Why 512 MiB.* The comparison is only true for a moment, and the first one
+        comes before the window is drawn. The reserve has to cover what grows
+        after it: the greeter, niri and the graphics driver, the pictures that
+        are done and go to the graphics card, a file that another thread reads
+        and copies before its own comparison, and other services that still
+        start. In a VM with a software renderer and a screen of 1280 x 800, the
+        greeter and niri took about 80 MiB more after the first comparison,
+        and each large wallpaper on the screen about 130 MiB. That is 340 MiB with
+        two. The rest is for larger screens and other services. It is a
+        judgement, not a proof.
+-   **Taking turns.** While other pictures are being decoded, their sums must fit
+    too. If they do not, the picture waits until one of the others is done, and
+    is compared again. So with enough memory all load side by side, and with less
+    they load one after another. A thread never waits while it holds room, so
+    two cannot wait for each other. The wait does not count toward the 10 seconds
+    that a login wallpaper has.
+-   **The marker.** The empty file `loading-pictures` is in the state folder from
+    before the first user's file is opened until no user's file is being loaded.
+    A greeter that is killed leaves it behind.
+    -   *The next start* finds it and opens no user's file, whatever the memory
+        says. The machine's own wallpaper still loads.
+    -   *Trying again.* That start does not delete the marker. Only a login that
+        worked does, when the session has started. So the start after the next
+        login loads the pictures again, and if they end it too, the one after
+        that is without them again. Between two such ends there is always a
+        login, so there is no loop, and systemd's limit of 5 starts in 30 seconds
+        is not used up.
+    -   *Harmless cases.* A login while pictures load deletes the marker, so it
+        does not count as a crash. Escape does not end the greeter. A signal, a
+        power cut or a shutdown during a load leaves the marker, and the users'
+        pictures are missing until somebody has logged in. If niri is killed
+        instead of Modgud, Modgud ends without a login and the marker stays too.
+    -   It is not forced to the disk. A greeter that is killed cannot lose it, but
+        a machine that loses power can.
+-   **When something cannot be read or written.** The login screen comes up in all
+    of these cases.
+    -   *The available memory cannot be read:* no picture is decoded. The machine's
+        own still comes from its cache.
+    -   *The marker cannot be written*, because the state folder is missing, read
+        only or full: no user's picture is loaded, because nothing would stop a
+        loop.
+    -   *The marker cannot be deleted:* the next starts show no users' pictures
+        until it can be.
+-   **What it looks like.** A profile picture that is left out shows initials, and
+    a login wallpaper the machine's own. Each gives one line in the log with the
+    reason, and one line stands for all profile pictures when no user's file may
+    be opened. No login waits for any of this: only the threads that load do.
+-   **Measured** in a VM with greetd 0.10.3 and no swap. The machine had a JPEG of
+    6680 x 6680 and each of two users the most expensive wallpaper and profile
+    picture. "Before" is without the rules in this section.
+
+    | Memory | Before | Now |
+    |---|---|---|
+    | 1.3 GB | killed and started again every 14 seconds, 4 times in 45 seconds | the screen comes up in each of 3 starts, without the two large wallpapers |
+    | 2 GB | comes up, 421 MiB available at the lowest | comes up with all pictures, 668 MiB at the lowest |
+    | 2 GB, with 1000 MiB for the greeter's user | started again 2 times in 28 seconds | comes up, without the two large wallpapers |
+    | 4 GB | all pictures | all pictures, side by side |
+
+-   **What remains.** The machine's own wallpaper has no marker. If decoding it
+    alone ended the greeter, that would happen at every start; only the comparison
+    stands against it. Another program that takes a great deal of memory in the
+    seconds of a load can still end the greeter, once for each login.
 
 ## Login wallpapers
 
@@ -512,7 +592,8 @@ file shows at the next selection or the next start.
         up to three pictures during a fade, one otherwise. In a VM with a
         software renderer, the whole process reached 996 MB with that 14 MiB
         JPEG. A load of a profile picture can run at the same time (see "Profile
-        pictures"), and that figure does not have it.
+        pictures"), and that figure does not have it. "Memory for the pictures"
+        says what happens when the machine does not have that much.
     -   The sums follow the code of the decoders in `Cargo.lock`. After an
         update of `image`, `png`, `zune-jpeg` or `image-webp`, measure again, and
         run `damage_files` in `image_sieve.rs` with a high number of files. The
@@ -608,9 +689,10 @@ file shows at the next selection or the next start.
 
 -   **The login pictures have open findings.** The
     [security review](REVIEW-login-pictures.md) of the machine's wallpaper, the login
-    wallpapers and the profile pictures found no way past the login. One finding
-    should be fixed before a release: on a machine with about 2 GB of memory or less,
-    one user's pictures can end the greeter at every start (M-1). Also open: a link at `~/.face` can show a picture that only
+    wallpapers and the profile pictures found no way past the login. M-1, one
+    user's pictures that end the greeter at every start of a small machine, is
+    fixed; "Memory for the pictures" says what remains of it. Still open: a link
+    at `~/.face` can show a picture that only
     the greeter may read (L-2), a typed name shows whether an account exists when
     the list is hidden (L-3), a file system that never answers can delay the
     handoff (L-4), and three notes (I-1 to I-3).
