@@ -628,6 +628,105 @@ fn with_the_list_shown_a_typed_name_brings_up_the_listed_account() {
     }
 }
 
+/// The text and the field of a login in which greetd sent `message(n)` eight
+/// times, each as an error, so that as many as fit the limit are up, and then
+/// answered with `last`. A session that crashed puts one more line at the top.
+fn after_many_messages(
+    renderer: &iced::Renderer,
+    screen: Size<u32>,
+    message: impl Fn(usize) -> String,
+    last: Step,
+) -> (Vec<(String, Rectangle)>, Option<Rectangle>) {
+    let now = Instant::now();
+    let (mut greeter, _) = Greeter::boot();
+    let state = state_file::State {
+        last_session_started_at: Some(0),
+        ..state_file::State::default()
+    };
+    greeter.reveal = Reveal::new(&GreeterConfig::default(), &state, now, 0);
+    greeter.reveal.set_users(roster());
+    greeter
+        .reveal
+        .set_sessions(["Niri", "Sway"].map(session).into());
+    greeter.reveal.update(Message::Woke, now);
+    let choose = Message::TileChosen(Choice::User(0));
+    let mut effect = greeter.reveal.update(choose, now);
+    for n in 0..8 {
+        let (Effect::CreateSession(request, _) | Effect::Respond(request, _)) = effect else {
+            panic!("{effect:?} asks greetd nothing");
+        };
+        let step = Message::Step(request, Step::Error(message(n)));
+        effect = greeter.reveal.update(step, now);
+    }
+    answer(&mut greeter.reveal, &effect, last, now);
+
+    let mut view = greeter.view();
+    let mut tree = Tree::new(&view);
+    let room = Size::new(screen.width as f32, screen.height as f32);
+    let limits = layout::Limits::new(Size::ZERO, room);
+    let node = view.as_widget_mut().layout(&mut tree, renderer, &limits);
+    let layout = Layout::new(&node);
+    let mut texts = Texts::default();
+    view.as_widget_mut()
+        .operate(&mut tree, layout, renderer, &mut texts);
+    let mut field = Field::default();
+    view.as_widget_mut()
+        .operate(&mut tree, layout, renderer, &mut field);
+    (texts.0, field.0)
+}
+
+fn is_on(screen: Size<u32>, bounds: Rectangle) -> bool {
+    bounds.x >= 0.0
+        && bounds.y >= 0.0
+        && bounds.x + bounds.width <= screen.width as f32
+        && bounds.y + bounds.height <= screen.height as f32
+        && bounds.height > 0.0
+}
+
+/// greetd and PAM decide how much they say. Four messages as long as one may
+/// be, in ordinary words, are all on the screen with everything else.
+#[test]
+fn the_most_and_longest_messages_are_all_on_the_screen() {
+    let renderer = renderer("tiny-skia");
+    let long = |n: usize| format!("Message {n}: {}", "the account is locked. ".repeat(20));
+    for screen in [Size::new(1280, 720), Size::new(1920, 1080)] {
+        for last in [question(), Step::Unavailable(long(9))] {
+            let (texts, field) = after_many_messages(&renderer, screen, long, last);
+            let messages = texts.iter().filter(|(text, _)| text.starts_with("Message"));
+            assert_eq!(messages.count(), 4);
+            for (text, bounds) in &texts {
+                assert!(
+                    is_on(screen, *bounds),
+                    "{screen:?}: {text:.20} at {bounds:?}"
+                );
+            }
+            assert!(field.is_none_or(|bounds| is_on(screen, bounds)));
+        }
+    }
+}
+
+/// The widest text there is, on a small screen, may lose the end of the
+/// messages, but never pushes the field or a button off the screen.
+#[test]
+fn messages_never_push_the_field_or_a_button_off_the_screen() {
+    let renderer = renderer("tiny-skia");
+    let wide = |n: usize| format!("{n} {}\n{}", "W".repeat(150), "W ".repeat(150));
+    for screen in [SCREEN, Size::new(1024, 600)] {
+        for last in [question(), Step::Unavailable(wide(9))] {
+            let (texts, field) = after_many_messages(&renderer, screen, wide, last);
+            for (text, bounds) in texts.iter().filter(|(text, _)| !text.contains("WWW")) {
+                assert!(
+                    is_on(screen, *bounds),
+                    "{screen:?}: {text:.20} at {bounds:?}"
+                );
+            }
+            if let Some(bounds) = field {
+                assert!(is_on(screen, bounds), "{screen:?}: the field at {bounds:?}");
+            }
+        }
+    }
+}
+
 /// libmidgard sets no upper limit on a theme's line height. Nothing on these
 /// screens uses it, so even a huge one must change nothing. If this fails,
 /// something started to use it, and it needs a limit in `system_theme.rs`.

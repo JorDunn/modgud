@@ -78,6 +78,7 @@ src/
     ├── session.rs      # session-command, or wayland-sessions
     ├── keyboard.rs     # Caps Lock inference, layout name from niri
     ├── focus.rs        # Tab and arrow traversal, as pure functions
+    ├── notices.rs      # the lines under the field, and their limit
     └── reveal.rs       # the reveal state machine and its view
 contrib/
 ├── greetd/config.toml.example               # points greetd at niri
@@ -214,12 +215,31 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
 
 -   **The field is disabled while a response is in flight.** `Info` and `Error`
     keep the machine in `Authenticating`, so a second answer cannot be sent.
+-   **Every message can be read.** PAM can send several before it asks for
+    something or ends, such as the two of `pam_faillock`. greetd passes on one
+    at a time, and each is acked before the next comes. They are listed under
+    the field, the oldest first, each in the color of its kind. An error that
+    ends the login, the greeter's own included, goes below them.
+    -   *They go* when the user types or sends an answer, when another login is
+        chosen, on a return to rest, and when the failure delay is over. With
+        `failure-delay = 0` they stay until greetd says something to the new
+        login, and then go all at once.
+    -   *The limit* is four messages, each of two rows and 200 characters.
+        Further line breaks become spaces, and a longer message ends in an
+        ellipsis. The field and the buttons come before the messages in the
+        layout, so on a small screen with very wide text it is the last message
+        that is cut off.
+    -   *Over the limit,* the oldest information goes, never an error for it.
+        Among errors alone the oldest goes. A message that is on the screen
+        already moves to the bottom instead of showing twice, as the repeated
+        hints of a fingerprint reader would.
 -   **Empty input is not an attempt.** An empty username or password is not
     sent, because each failure can count toward an account lockout.
 -   **Failure delay.** `failure-delay` (2 seconds by default, at most 60) times
     the number of failed answers since the greeter started, counting at most
     five. The count survives a return to rest. The field stays visible but
-    disabled, with a countdown. When it ends, Modgud sends `create_session`
+    disabled, with a countdown below any message of PAM's. When it ends, Modgud
+    sends `create_session`
     again for the same user.
 -   **The red ring.** After a wrong password, the field wears the theme's
     rejected ring when greetd's next question arrives, for 1.2 seconds or until
@@ -228,7 +248,7 @@ effect is `CancelAndFocus`, which also puts the keyboard in that field.
     on a disabled field. A login that ends before that question drops it.
 -   **No failure delay.** With `failure-delay = 0` the message says "Incorrect
     password." and names no wait. The field is disabled until greetd has
-    answered the cancel and asked its new question. The message stays up
+    answered the cancel and asked its new question. The line stays up
     until the user types, unless greetd sends an info or error message before
     the new question, which replaces it, or accepts the retry without a
     question, which clears it. If greetd has not answered the cancel by the
@@ -341,9 +361,11 @@ looks the same as a name that has none.
     -   *Before the first wrong passwords, nothing.* Both kinds of name got the
         same question, "Password: ", after 0.1 to 0.3 seconds.
     -   *After three wrong passwords,* `pam_faillock` locks an account and says so
-        before the next question. The message that stays on the screen is
-        "(10 minutes left to unlock)". A name without an account never gets it.
-        The option `silent` in `/etc/security/faillock.conf` turns it off, and
+        before the next question, in two messages: "The account is locked due to
+        3 failed logins." and "(10 minutes left to unlock)". 10 minutes is only
+        the default of `pam_faillock`, its `unlock_time`. A name without an
+        account never gets them.
+        The option `silent` in `/etc/security/faillock.conf` turns them off, and
         then both look the same. Users then do not learn why their right password
         is refused.
     -   *After a wrong password,* greetd's error has another code for a name
@@ -463,8 +485,10 @@ anybody has logged in.
         counts as not named. The paths are compared as they are written, part by
         part, and no link is followed for it. Any other `IconFile` that is
         missing or closed gets its line.
-    -   *Another user's file* gets a line, also a `~/.face` that the greeter
-        could not read, because the owner is checked first.
+    -   *Another user's file* gets a line when the greeter can reach it, also one
+        that it may not read, because the owner is checked first, on a handle
+        that needs no permission to read. A `~/.face` in a folder that the
+        greeter cannot get through says nothing.
 -   **Time.** The users are listed before any picture is read, and the pictures
     load on a thread of their own. No tile and no login waits for them. With
     `show-user-list = false`, there is no list and no picture is read. A file
