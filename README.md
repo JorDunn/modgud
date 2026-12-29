@@ -365,8 +365,9 @@ always give a username by hand.
 With `show-user-list = false`, the username field opens at once and is empty.
 Modgud then shows a typed name as it is, with no full name and no picture, so
 the screen does not tell whether the account exists. PAM still can: on Arch, an
-account that is locked after three wrong passwords says so. The option `silent`
-in `/etc/security/faillock.conf` turns that message off.
+account that is locked after three wrong passwords shows "(10 minutes left to
+unlock)". The option `silent` in `/etc/security/faillock.conf` turns that message
+off.
 
 The config key `hide-users` names usernames to leave off the tile list.
 Give a list of names. Its default names none. This config key adds to
@@ -432,6 +433,13 @@ A user's picture is the icon that accounts-daemon has for the account, or else
 to a photo that belongs to that user or to root. A link to another user's photo
 does not work: the tile shows the initials.
 
+Modgud runs as the `greeter` user, so it can read a picture in your home folder
+only if other users can get through that folder, and through every folder below
+it on the way to the picture, and can read the file. `useradd` on Arch makes a
+home folder that only its owner can get into. If you open your home folder for
+this, for example with `chmod o+x ~`, you let every other user of the machine
+through as well: they can then open any file in it whose own permissions let them.
+
 ## The wallpaper note
 
 The lock screen and Modgud should show the same picture. Matching
@@ -466,10 +474,11 @@ The login screen can show the wallpaper of the selected user. When it starts,
 that is the user who logged in last. When you select another user, the new
 image fades in.
 
-Modgud cannot read a home folder, so a program in the user's session puts a
-copy at `/var/lib/midgard-wallpapers/<user id>/wallpaper`. The user's folder
-there appears at their first login after you install Modgud. You can also
-copy an image by hand, as yourself and without `sudo`:
+A home folder is usually closed to Modgud (see "Profile pictures"), so a
+program in the user's session puts a copy at
+`/var/lib/midgard-wallpapers/<user id>/wallpaper`. The user's folder there
+appears at their first login after you install Modgud. You can also copy an
+image by hand, as yourself and without `sudo`:
 
 ```bash
 cd /var/lib/midgard-wallpapers/$(id -u)
@@ -499,7 +508,8 @@ Know this before you use it:
 
 If the login screen is killed while it loads users' pictures, for example because
 the machine runs out of memory, it comes back without them. They load again
-after the next login.
+after the next login. A shutdown or a power cut while pictures load also hides
+users' pictures until the next login.
 
 Modgud writes one line to its log when it does not use a file. See "Reading
 the log" above.

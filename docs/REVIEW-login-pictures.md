@@ -32,7 +32,7 @@ that screen. The others can wait.
 | L-2 | Low | **fixed** ([#65](https://github.com/MidgardDesktop/modgud/issues/65)) | A link at `~/.face` shows a picture that only the greeter may read | run |
 | L-3 | Low | **fixed** ([#66](https://github.com/MidgardDesktop/modgud/issues/66)) | With the user list hidden, a typed name still shows whether the account exists | run |
 | L-4 | Low | **fixed** ([#68](https://github.com/MidgardDesktop/modgud/issues/68)) | A profile picture on a file system that never answers keeps the greeter from ending | run in part, rest read |
-| I-1 | Info | should-fix | A missing `~/.face` that is also the `IconFile` is logged; the documents are wrong about this and about home folders | run |
+| I-1 | Info | **fixed** ([#69](https://github.com/MidgardDesktop/modgud/issues/69)) | A missing `~/.face` that is also the `IconFile` is logged; the documents are wrong about this and about home folders | run |
 | I-2 | Info | won't-fix | A slow file can hold up the other users' pictures for seconds | run |
 | I-3 | Info | **fixed** in part ([#67](https://github.com/MidgardDesktop/modgud/issues/67)) | Known advisories for other crates in `Cargo.lock`, none for a picture decoder | advisory database |
 
@@ -85,7 +85,9 @@ several starts, also after a greeter that was killed during a load.
 
 *What remains:* the marker does not cover the machine's own wallpaper, and another program
 that takes a great deal of memory during a load can still end the greeter, but not twice
-without a login in between. Real graphics hardware was not tried. The rest of this section
+without a login in between. The marker is also gone once the last picture is decoded, so a
+greeter that is killed just after that loads the pictures again, and only the memory
+reserve guards that moment. Real graphics hardware was not tried. The rest of this section
 describes the code at the reviewed commit, and is kept as history.
 
 **Where:** `src/user_wallpaper.rs:75` (`MAX_MEMORY`, 560 MiB),
@@ -324,7 +326,10 @@ In both cases, correct the two comments.
 
 ### I-1: a missing `~/.face` is logged, and two statements in the documents are wrong
 
-**Info. Should-fix.**
+**Info. Fixed** in [#69](https://github.com/MidgardDesktop/modgud/issues/69). An
+`IconFile` that is the user's own `~/.face` now counts as not named, and the README says
+when Modgud can read a picture in a home folder. The rest of this section describes the
+code and the documents at the reviewed commit.
 
 **Where:** `src/modules/users.rs:498-526`, `docs/ARCHITECTURE.md`, "Profile pictures",
 `README.md`, "Each user's own wallpaper".

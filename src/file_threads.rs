@@ -41,8 +41,10 @@ static RUNNING: AtomicUsize = AtomicUsize::new(0);
 /// greeter: `/run/greetd.sock` or `/run/greetd-<pid>.sock`.
 const GREETD_SOCKET_PREFIX: &str = "/run/greetd";
 
-/// How long niri may take to accept the request, and to answer it. It answers
-/// at once, and without an answer greetd still ends niri after 5 seconds.
+/// How long niri may take to read the request, and to answer it. It answers at
+/// once, and without an answer greetd still ends niri after 5 seconds. The
+/// connection itself has no limit: the standard library sets none for a Unix
+/// socket.
 const NIRI_TIME_LIMIT: Duration = Duration::from_secs(1);
 
 /// Counts one thread for as long as this exists.
@@ -95,10 +97,22 @@ pub fn tell_niri_if_needed() {
     let Some(socket) = niri_to_tell(any_running(), greetd.as_deref(), niri.as_deref()) else {
         return;
     };
-    match quit_niri(socket, NIRI_TIME_LIMIT) {
-        Ok(()) => eprintln!("modgud: a picture is still being read, so niri was told to quit"),
-        Err(err) => eprintln!("modgud: niri could not be told to quit ({err})"),
-    }
+    report(quit_niri(socket, NIRI_TIME_LIMIT), &mut std::io::stderr());
+}
+
+/// Writes the log line about the request to quit.
+///
+/// Not `eprintln!`, which panics when the write fails, for example because
+/// nobody reads the log any more. This runs as the last step of `main`, after
+/// the exit code is settled, and a panic there would turn the code of a good
+/// login into a failure. A line that cannot be written is lost instead.
+fn report(told: std::io::Result<()>, log: &mut impl Write) {
+    let line = match told {
+        Ok(()) => "modgud: a picture is still being read, so niri was told to quit".to_string(),
+        Err(err) => format!("modgud: niri could not be told to quit ({err})"),
+    };
+    // The error is dropped on purpose: there is no other place to say it.
+    let _ = writeln!(log, "{line}");
 }
 
 /// The socket of the niri that has to quit, if one has to.
@@ -117,7 +131,8 @@ fn niri_to_tell<'a>(
     niri.filter(|_| still_reading && by_greetd).map(Path::new)
 }
 
-/// What `niri msg action quit --skip-confirmation` does, with a time limit.
+/// What `niri msg action quit --skip-confirmation` does, with a time limit on
+/// the writing and the reading.
 fn quit_niri(socket: &Path, limit: Duration) -> std::io::Result<()> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_write_timeout(Some(limit))?;
@@ -227,6 +242,37 @@ mod tests {
     fn a_niri_that_refuses_is_an_error() {
         let (socket, _request) = answering("refuses", "{\"Err\":\"no\"}\n");
         assert_eq!(quit_niri(&socket, LONG).unwrap_err().to_string(), "no");
+    }
+
+    /// A log that nobody reads any more.
+    struct Unread;
+
+    impl Write for Unread {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    fn a_log_that_nobody_reads_costs_only_the_line() {
+        report(Ok(()), &mut Unread);
+        report(Err(std::io::Error::other("no")), &mut Unread);
+    }
+
+    #[test]
+    fn the_log_says_whether_niri_was_told() {
+        let mut log = Vec::new();
+        report(Ok(()), &mut log);
+        report(Err(std::io::Error::other("no")), &mut log);
+        assert_eq!(
+            String::from_utf8(log).unwrap(),
+            "modgud: a picture is still being read, so niri was told to quit\n\
+             modgud: niri could not be told to quit (no)\n"
+        );
     }
 
     /// Would never return without the time limit.

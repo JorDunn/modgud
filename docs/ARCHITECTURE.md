@@ -336,10 +336,11 @@ looks the same as a name that has none.
     -   *Before the first wrong passwords, nothing.* Both kinds of name got the
         same question, "Password: ", after 0.1 to 0.3 seconds.
     -   *After three wrong passwords,* `pam_faillock` locks an account and says so
-        before the next question: "The account is locked due to 3 failed logins."
-        A name without an account never gets that line. The option `silent` in
-        `/etc/security/faillock.conf` turns it off, and then both look the same.
-        Users then do not learn why their right password is refused.
+        before the next question. The message that stays on the screen is
+        "(10 minutes left to unlock)". A name without an account never gets it.
+        The option `silent` in `/etc/security/faillock.conf` turns it off, and
+        then both look the same. Users then do not learn why their right password
+        is refused.
     -   *After a wrong password,* greetd's error has another code for a name
         without an account. Modgud shows "Incorrect password." for both. The
         answer took 1.4 to 2.6 seconds for either, because PAM adds a random
@@ -452,6 +453,13 @@ anybody has logged in.
 -   **Refused.** The initials stay, the next of the two files is tried, and the
     log gets one line for the refused one. A missing or closed `~/.face` is the
     usual case and says nothing.
+    -   *Also as the `IconFile`.* accounts-daemon names `~/.face` as the icon
+        file of an account that has set none, so an `IconFile` with that path
+        counts as not named. The paths are compared as they are written, part by
+        part, and no link is followed for it. Any other `IconFile` that is
+        missing or closed gets its line.
+    -   *Another user's file* gets a line, also a `~/.face` that the greeter
+        could not read, because the owner is checked first.
 -   **Time.** The users are listed before any picture is read, and the pictures
     load on a thread of their own. No tile and no login waits for them. With
     `show-user-list = false`, there is no list and no picture is read. A file
@@ -490,15 +498,19 @@ can log in there.
     that a login wallpaper has.
 -   **The marker.** The empty file `loading-pictures` is in the state folder from
     before the first user's file is opened until no user's file is being loaded.
-    A greeter that is killed leaves it behind.
+    A greeter that is killed during that time leaves it behind.
+    -   *Just after that time* the marker is gone, although the pictures may still
+        be on their way to the graphics card and the screen. A greeter that is
+        killed then loads them again at the next start. Only the memory reserve
+        above guards that moment.
     -   *The next start* finds it and opens no user's file, whatever the memory
         says. The machine's own wallpaper still loads.
     -   *Trying again.* That start does not delete the marker. Only a login that
         worked does, when the session has started. So the start after the next
         login loads the pictures again, and if they end it too, the one after
-        that is without them again. Between two such ends there is always a
-        login, so there is no loop, and systemd's limit of 5 starts in 30 seconds
-        is not used up.
+        that is without them again. Between two ends that leave the marker there
+        is always a login, so they make no loop, and systemd's limit of 5 starts
+        in 30 seconds is not used up.
     -   *Harmless cases.* A login while pictures load deletes the marker, so it
         does not count as a crash. Escape does not end the greeter. A signal, a
         power cut or a shutdown during a load leaves the marker, and the users'
@@ -532,8 +544,10 @@ can log in there.
 
 -   **What remains.** The machine's own wallpaper has no marker. If decoding it
     alone ended the greeter, that would happen at every start; only the comparison
-    stands against it. Another program that takes a great deal of memory in the
-    seconds of a load can still end the greeter, once for each login.
+    stands against it. The same goes for a greeter that is killed just after the
+    last user's picture is decoded. Another program that takes a great deal of
+    memory in the seconds of a load can still end the greeter, once for each
+    login.
 
 ## A file system that never answers
 
@@ -545,8 +559,14 @@ and greetd would end niri itself after 5 seconds, at every login.
 
 -   **What Modgud does.** `file_threads.rs` starts and counts every thread that
     reads a picture. If one still runs when `main` is about to return, Modgud sends
-    niri the request to quit itself, over niri's IPC socket and with a limit of
-    1 second for each step. greetd waits only for niri, so the session starts.
+    niri the request to quit itself, over niri's IPC socket. greetd waits only
+    for niri, so the session starts.
+    -   *Time limits.* Sending the request and waiting for the answer have a limit
+        of 1 second each. Connecting to niri has none. It can only wait if niri
+        has stopped taking connections and its queue of them is full, and greetd
+        then ends niri after 5 seconds, as it would without this step.
+    -   *The log lines* of this step are written so that a log that nobody reads
+        any more cannot change the exit code.
     -   *Always as the shell would.* The shell tells niri to quit whatever the exit
         code is, and so does this. It comes after the exit code is settled and has
         no part in it. Exit 0 still means only that a session started.
@@ -777,6 +797,10 @@ file shows at the next selection or the next start.
         go on by itself. If that user is still logged in elsewhere, log out there
         first and wait about 10 seconds. Otherwise the user's old service manager
         stays, with its `dbus.socket` failed, and the next login fails too.
+    -   *With lingering turned on* (`loginctl enable-linger`) the user's service
+        manager stays also when the user has logged out. Once the journal runs
+        again, that user logs in on a text console, runs `systemctl --user
+        reset-failed` and then `systemctl --user start dbus.socket`.
     -   *Seen* in a virtual machine with greetd 0.10.3, niri 26.04, systemd 263
         and dbus-broker 37. A session that uses another D-Bus program was not
         tested.
@@ -811,8 +835,9 @@ file shows at the next selection or the next start.
     L-3, a typed name that showed whether an account exists, is fixed; "A hidden
     user list" says what greetd and PAM still tell. L-4, a file system that never
     answers and so delayed every login, is fixed; "A file system that never
-    answers" says what remains of it. Still open: two notes (I-1 and I-2), and the
-    crate advisories that no compatible release clears (I-3).
+    answers" says what remains of it. I-1, a log line for a missing `~/.face`, is
+    fixed. Still open: one note (I-2), and the crate advisories that no compatible
+    release clears (I-3).
 
 ## Recorded deviations
 
