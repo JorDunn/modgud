@@ -34,7 +34,7 @@ that screen. The others can wait.
 | L-4 | Low | should-fix | A profile picture on a file system that never answers keeps the greeter from ending | run in part, rest read |
 | I-1 | Info | should-fix | A missing `~/.face` that is also the `IconFile` is logged; the documents are wrong about this and about home folders | run |
 | I-2 | Info | won't-fix | A slow file can hold up the other users' pictures for seconds | run |
-| I-3 | Info | should-fix | Known advisories for other crates in `Cargo.lock`, none for a picture decoder | advisory database |
+| I-3 | Info | **fixed** in part ([#67](https://github.com/MidgardDesktop/modgud/issues/67)) | Known advisories for other crates in `Cargo.lock`, none for a picture decoder | advisory database |
 
 ## Severity
 
@@ -358,24 +358,23 @@ number of code tables would be cheap, if somebody works there anyway.
 
 ### I-3: advisories
 
-**Info. Should-fix, but not for the pictures.**
+**Info. Fixed in part** in [#67](https://github.com/MidgardDesktop/modgud/issues/67).
+`zbus` is now 5.19.1, `rustix` 1.1.6, `tokio` 1.53.3 and `serde_json` 1.0.157. That
+clears every entry that a compatible release fixes. A second look on 2026-12-28, at the
+450 registry crates then in `Cargo.lock`, gave nine entries:
 
-All 507 crates from the registry in `Cargo.lock` were looked up in the OSV database on
-2026-12-28. **There is no entry for `image`, `png`, `zune-jpeg`, `image-webp` or their
-decompressors.** There are 15 entries for others:
+| Crate | Entry | Brought in by | Does Modgud reach it? | What would remove it |
+|---|---|---|---|---|
+| `lru` 0.16.4 | -0253, unsound | `cryoglyph`, for `iced_wgpu` | No. The fault is in `pop()`. `cryoglyph` calls only `pop_lru()`, and its key has no destructor that could panic. | an `iced` whose `cryoglyph` takes `lru` 0.18.2 or later |
+| `chrono` 0.4.45 | -0543, unmaintained | Modgud itself | Yes, for the clock and `state.toml` | a move to `jiff` or `time` |
+| `ttf-parser` 0.25.1 | -0192, unmaintained | `iced`, through its font and window crates | Yes, as far as inferred: it reads the installed fonts | an `iced` that no longer uses it |
+| `rustybuzz` 0.20.1 | -0206, unmaintained | `iced`, through `resvg` | Built, but it shapes text in SVG files, and no icon that Modgud draws has any | an `iced` with a newer `resvg` |
+| `zvariant`, `zvariant_derive` 5.15.0, `zbus_names` 4.3.4 | -0370, -0372, -0371, unmaintained | `zbus` 5 | Yes, for D-Bus | `zbus` 6. `mundy` 0.2.3, which `iced` uses, still asks for `zbus` 5 |
+| `paste` 1.0.15 | RUSTSEC-2024-0436, unmaintained | `metal`, for macOS | No. It is not in the Linux build. | an `iced` with a newer `wgpu` |
+| `pin-utils` 0.1.0 | -0441, unmaintained | `wasmtimer`, for WebAssembly | No. It is not in the Linux build. | an `iced` with a newer `wasmtimer` |
 
--   `rustix` 1.1.4 (RUSTSEC-2026-0486), which opens these files. The entry is about
-    extended attributes, which Modgud does not use. Fixed in 1.1.6.
--   `tokio` 1.53.1 (RUSTSEC-2026-0386), about `AsyncFd`, which Modgud does not call
-    itself.
--   `zbus` 5.19.0 (RUSTSEC-2026-0724). A peer can cut a program off from D-Bus with
-    one message. That has nothing to do with pictures, but the user list and the power
-    buttons use D-Bus. **It deserves a look of its own.** Fixed in 5.19.1.
--   `serde_json` 1.0.151 (RUSTSEC-2026-0649, -0650, -0659), `zbus_names`
-    (-0371), `zvariant` (-0370), `zvariant_derive` (-0372), `chrono` (-0543), `lru`
-    (-0253), `pin-utils` (-0441), `rustybuzz` (-0206), `ttf-parser` (-0192), and
-    `paste` (RUSTSEC-2024-0436). Of these only -0650 was read. The others are listed
-    and not judged.
+A number that starts with `-` is in the RUSTSEC-2026 series. **There is still no entry
+for `image`, `png`, `zune-jpeg`, `image-webp` or their decompressors.**
 
 ## Checked and found sound
 
